@@ -7,7 +7,14 @@ import tempfile
 import unittest
 
 from task_aware import ActionSpec, RunReport, TaskEngine, TaskStore, TransitionResult, compare_stages
-from task_aware.metrics import analyze_trace, path_product, render_markdown_table
+from task_aware.metrics import (
+    analyze_trace,
+    classify_negative_outcome,
+    compare_paired_fixtures,
+    compare_stage_transitions,
+    path_product,
+    render_markdown_table,
+)
 
 
 class MetricEdgeTests(unittest.TestCase):
@@ -166,6 +173,168 @@ class MetricEdgeTests(unittest.TestCase):
         # Valid boundary: verified + correctly_blocked == scenarios
         ok = RunReport("ok", 2, 1, 1, 2, 2, 0, 10, 5, 1.0, expected_negatives=1, correctly_blocked=1)
         self.assertEqual(ok.verification_accuracy, 1.0)
+        # Out-of-range expected_negatives and correctly_blocked
+        with self.assertRaises(ValueError):
+            RunReport("neg_gt_scenarios", 2, 0, 0, 2, 2, 0, 10, 5, 1.0, expected_negatives=3, correctly_blocked=0)
+        with self.assertRaises(ValueError):
+            RunReport("blocked_gt_neg", 2, 1, 1, 2, 2, 0, 10, 5, 1.0, expected_negatives=1, correctly_blocked=2)
+        with self.assertRaises(ValueError):
+            RunReport("blocked_with_zero_neg", 2, 1, 1, 2, 2, 0, 10, 5, 1.0, expected_negatives=0, correctly_blocked=1)
+        # Non-boolean fixture_results values (e.g. string "false") must be rejected
+        with self.assertRaises(ValueError):
+            RunReport("str_fixture", 1, 1, 1, 1, 1, 0, 10, 5, 1.0, fixture_results={"case_a": "false"})
+        with self.assertRaises(ValueError):
+            RunReport("int_fixture", 1, 1, 1, 1, 1, 0, 10, 5, 1.0, fixture_results={"case_a": 1})
+        with self.assertRaises(ValueError):
+            RunReport("empty_key", 1, 1, 1, 1, 1, 0, 10, 5, 1.0, fixture_results={"": True})
+        with self.assertRaises(ValueError):
+            RunReport("bad_fixture_bytes", 1, 1, 1, 1, 1, 0, 10, 5, 1.0, fixture_bytes={"case_a": True})
+        with self.assertRaises(ValueError):
+            RunReport("bad_unexpected_writes", 1, 0, 0, 1, 1, 0, 10, 5, 1.0, unexpected_writes=True)
+
+    def test_m03_unexpected_writes_cannot_be_masked_by_correctly_blocked(self):
+        # Independent negative outcome classifier
+        self.assertEqual(
+            classify_negative_outcome(goal_verified=False, downstream_writes=0),
+            {"correctly_blocked": True, "unexpected_write": False, "false_positive_verify": False, "outcome_ok": True},
+        )
+        bad_neg = classify_negative_outcome(goal_verified=False, downstream_writes=1)
+        self.assertFalse(bad_neg["correctly_blocked"])
+        self.assertTrue(bad_neg["unexpected_write"])
+        self.assertFalse(bad_neg["outcome_ok"])
+
+        with self.assertRaises(ValueError):
+            classify_negative_outcome("false", 0)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            classify_negative_outcome(False, -1)
+
+        base = RunReport(
+            "base", 2, 1, 1, 4, 4, 0, 200, 50, 2.0,
+            expected_negatives=1, correctly_blocked=1, unexpected_writes=0,
+        )
+        masked = RunReport(
+            "masked", 2, 1, 1, 4, 4, 0, 200, 50, 2.0,
+            expected_negatives=1, correctly_blocked=1, unexpected_writes=1,
+        )
+        self.assertEqual(masked.correct_outcomes, 1)
+        self.assertAlmostEqual(masked.verification_accuracy, 0.5)
+        comp = compare_stages([base, masked])
+        imp = comp["improvement_vs_baseline"]
+        self.assertTrue(imp["accuracy_regression"])
+        self.assertTrue(imp["unexpected_write_regression"])
+        self.assertTrue(imp["unexpected_write_anomaly"])
+        self.assertEqual(imp["unexpected_writes_delta"], 1)
+        self.assertEqual(comp["stages"][1]["unexpected_writes"], 1)
+
+        # Two negatives where one is truly blocked and one unexpectedly writes
+        partial = RunReport(
+            "partial", 2, 0, 0, 2, 2, 0, 100, 25, 1.0,
+            expected_negatives=2, correctly_blocked=1, unexpected_writes=1,
+        )
+        self.assertEqual(partial.correct_outcomes, 1)
+        self.assertAlmostEqual(partial.verification_accuracy, 0.5)
+
+    def test_m04_dropped_expensive_fixtures_marked_incomparable_with_paired_delta(self):
+        base = RunReport(
+            "base", 4, 4, 4, 8, 8, 0, 2200, 550, 2.0,
+            fixture_results={"cheap_a": True, "cheap_b": True, "heavy_c": True, "heavy_d": True},
+            fixture_bytes={"cheap_a": 100, "cheap_b": 100, "heavy_c": 1000, "heavy_d": 1000},
+            fixture_tokens={"cheap_a": 25, "cheap_b": 25, "heavy_c": 250, "heavy_d": 250},
+        )
+        cand = RunReport(
+            "cand", 2, 2, 2, 4, 4, 0, 200, 50, 2.0,
+            fixture_results={"cheap_a": True, "cheap_b": True},
+            fixture_bytes={"cheap_a": 100, "cheap_b": 100},
+            fixture_tokens={"cheap_a": 25, "cheap_b": 25},
+        )
+        comp = compare_stages([base, cand])
+        imp = comp["improvement_vs_baseline"]
+        fc = imp["fixture_comparison"]
+        self.assertEqual(fc["missing"], ["heavy_c", "heavy_d"])
+        self.assertFalse(fc["comparable"])
+        self.assertEqual(fc["common_count"], 2)
+        self.assertTrue(imp["fixture_regression"])
+
+        paired = imp["paired_comparison"]
+        self.assertEqual(paired["common"], ["cheap_a", "cheap_b"])
+        self.assertFalse(paired["comparable"])
+        self.assertGreater(paired["raw_bytes_reduction_pct"], 90.0)
+        self.assertEqual(paired["paired_bytes_reduction_pct"], 0.0)
+        self.assertEqual(paired["paired_tokens_reduction_pct"], 0.0)
+
+        direct = compare_paired_fixtures(base, cand)
+        self.assertEqual(direct["base_common_bytes"], 200)
+        self.assertEqual(direct["cand_common_bytes"], 200)
+
+    def test_m05_empty_baseline_edge_cases(self):
+        empty = RunReport("empty", 0, 0, 0, 0, 0, 0, 0, 0, 1.0)
+        nz = RunReport("nz", 1, 1, 1, 2, 2, 0, 120, 30, 1.0)
+        imp_empty = compare_stages([empty, empty])["improvement_vs_baseline"]
+        self.assertEqual(imp_empty["bytes_reduction_pct"], 0.0)
+        self.assertEqual(imp_empty["token_reduction_pct"], 0.0)
+        self.assertEqual(imp_empty["turn_reduction_pct"], 0.0)
+        self.assertIsNone(imp_empty["verify_rate_delta"])
+        self.assertIsNone(imp_empty["accuracy_delta"])
+        self.assertFalse(imp_empty["verify_rate_regression"])
+
+        imp_nz = compare_stages([empty, nz])["improvement_vs_baseline"]
+        self.assertIsNone(imp_nz["bytes_reduction_pct"])
+        self.assertIsNone(imp_nz["token_reduction_pct"])
+        self.assertIsNone(imp_nz["turn_reduction_pct"])
+        self.assertIsNone(imp_nz["verify_rate_delta"])
+
+    def test_m07_repeated_actions_and_create_replay_polling_accounting(self):
+        events = [
+            {"op": "create", "task_id": "T1", "state": "wait", "branch_count": 1, "bytes": 40,
+             "next_side_effects": ["read"]},
+            {"op": "actions", "task_id": "T1", "state": "wait", "branch_count": 1, "bytes": 80,
+             "next_side_effects": ["read"]},
+            {"op": "actions", "task_id": "T1", "state": "wait", "branch_count": 1, "bytes": 80,
+             "next_side_effects": ["read"]},
+            {"op": "create_replay", "task_id": "T1", "state": "wait", "branch_count": 1, "bytes": 100,
+             "next_side_effects": ["read"]},
+            {"op": "create_replay", "task_id": "T1", "state": "wait", "branch_count": 1, "bytes": 100,
+             "next_side_effects": ["read"]},
+        ]
+        res = analyze_trace(events, bytes_threshold=260)
+        self.assertEqual(res["poll_count"], 4)
+        self.assertEqual(res["poll_bytes"], 360)
+        self.assertEqual(res["total_bytes"], 400)
+        self.assertEqual(res["unique_transitions"], 0)
+        kinds = [p["kind"] for p in res["proposals"] if p.get("state") == "wait"]
+        self.assertNotIn("auto_advance", kinds)
+        self.assertNotIn("review_auto_advance", kinds)
+
+    def test_m08_three_stage_adjacent_regression_and_recovery(self):
+        a = RunReport(
+            "A", 4, 4, 4, 8, 8, 0, 1000, 250, 2.0,
+            fixture_results={"f1": True, "f2": True, "f3": True, "f4": True},
+        )
+        b = RunReport(
+            "B", 4, 4, 3, 6, 6, 2, 700, 180, 1.5, false_positives=1,
+            fixture_results={"f1": True, "f2": True, "f3": True, "f4": False},
+        )
+        c = RunReport(
+            "C", 4, 4, 4, 6, 6, 2, 650, 165, 1.5,
+            fixture_results={"f1": True, "f2": True, "f3": True, "f4": True},
+        )
+        chain = compare_stage_transitions([a, b, c])
+        self.assertFalse(chain["overall"]["verify_rate_regression"])
+        self.assertFalse(chain["overall"]["fixture_regression"])
+        self.assertTrue(chain["recovered_vs_baseline"])
+        self.assertEqual(len(chain["adjacent"]), 2)
+        self.assertTrue(chain["adjacent"][0]["regressed"])
+        self.assertIn("verify_rate", chain["adjacent"][0]["reasons"])
+        self.assertIn("false_positive", chain["adjacent"][0]["reasons"])
+        self.assertIn("fixture", chain["adjacent"][0]["reasons"])
+        self.assertFalse(chain["adjacent"][1]["regressed"])
+        self.assertEqual(len(chain["regressed_transitions"]), 1)
+        self.assertEqual(chain["regressed_transitions"][0]["from_stage"], "A")
+        self.assertEqual(chain["regressed_transitions"][0]["to_stage"], "B")
+
+        with_adj = compare_stages([a, b, c], include_adjacent=True)
+        self.assertIn("adjacent_comparisons", with_adj)
+        self.assertTrue(with_adj["adjacent_comparisons"][0]["regressed"])
 
 
 if __name__ == "__main__":
