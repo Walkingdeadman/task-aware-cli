@@ -3,10 +3,11 @@
 Pure Python standard library — zero external dependencies.
 Design principles:
 1. Decouple full task history (persisted on disk) from the Agent's active context.
-2. Separate `effect_delivered` (command ran) from `goal_verified` (post-check passed).
-3. Constrain the Agent to valid `available_actions` only (1-4 short action IDs).
-4. Optionally `auto_advance` when a state has exactly one deterministic safe action.
-5. Append compact structured events to `trace.jsonl` for `task learn` iteration.
+2. Always preserve `ed` (effect_delivered) and `gv` (goal_verified) — even in compact mode.
+3. Enforce `dry_run=True` => `goal_verified=False` and `task.done=False` (never fake-verify).
+4. Constrain the Agent to valid short action IDs (`acts`), never bloated descriptions.
+5. Guard `auto_advance` by `side_effect`: destructive actions NEVER auto-execute.
+6. Log UTF-8 bytes and side-effect metadata to `trace.jsonl` for `task learn`.
 """
 
 from __future__ import annotations
@@ -21,6 +22,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 
+VALID_SIDE_EFFECTS = ("read", "write", "destructive")
+
+
 def utc_ts() -> float:
     return round(time.time(), 3)
 
@@ -30,12 +34,22 @@ def compact_json(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
+def utf8_bytes(obj: Any) -> int:
+    """Measure serialized UTF-8 byte length (accurate for CJK and ASCII alike)."""
+    return len(compact_json(obj).encode("utf-8"))
+
+
 @dataclass
 class ActionSpec:
     id: str
     desc: str
     handler: Callable[["TaskState", Dict[str, Any]], "TransitionResult"]
-    safe_auto: bool = False  # Eligible for auto_advance when it is the sole action
+    safe_auto: bool = False  # Eligible for auto_advance when sole action AND non-destructive
+    side_effect: str = "write"  # "read" | "write" | "destructive"
+
+    def __post_init__(self) -> None:
+        if self.side_effect not in VALID_SIDE_EFFECTS:
+            raise ValueError(f"invalid side_effect: {self.side_effect!r} (expected {VALID_SIDE_EFFECTS})")
 
 
 @dataclass
@@ -46,7 +60,13 @@ class TransitionResult:
     summary: str = ""
     facts: Dict[str, Any] = field(default_factory=dict)
     error_code: Optional[str] = None
+    dry_run: bool = False
     auto_note: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        # Hard invariant: dry-run skips real post-checks and can never mark a goal verified.
+        if self.dry_run and self.goal_verified:
+            self.goal_verified = False
 
 
 @dataclass
@@ -156,6 +176,9 @@ class TaskEngine:
     """State-constrained task controller implementing the 8 standard primitives:
 
     create / status / actions / act / verify / resume / discover / learn
+
+    Defaults directly to the compact contract (preserving `ed`/`gv` and short action IDs)
+    so users skip verbose JSON bloat from day one.
     """
 
     def __init__(
@@ -165,9 +188,9 @@ class TaskEngine:
         actions_for_state: Callable[[TaskState], List[ActionSpec]],
         verifier: Callable[[TaskState], Tuple[bool, str, Dict[str, Any]]],
         discoverer: Optional[Callable[[TaskState], Dict[str, Any]]] = None,
-        auto_advance: bool = False,
-        compact_output: bool = False,
-        id_only_actions: bool = False,
+        auto_advance: bool = True,
+        compact_output: bool = True,
+        id_only_actions: bool = True,
         max_auto_steps: int = 8,
     ):
         self.store = store
@@ -227,6 +250,47 @@ class TaskEngine:
             out.update(extra)
         return out
 
+    def _err_extra(self, code: str, message: str) -> Dict[str, Any]:
+        if self.compact_output:
+            return {"err": code, "msg": message}
+        return {"error_code": code, "error": message}
+
+    def _last_transition_flags(self, task: TaskState) -> Optional[Dict[str, Any]]:
+        if not task.history:
+            return None
+        last = task.history[-1]
+        return {
+            "effect_delivered": bool(last.get("effect_delivered", False)),
+            "goal_verified": bool(last.get("goal_verified", False)),
+            "dry_run": bool(last.get("dry_run", False)),
+            "error_code": last.get("error_code"),
+            "summary": last.get("summary", ""),
+        }
+
+    def _flags_extra(self, flags: Dict[str, Any]) -> Dict[str, Any]:
+        if self.compact_output:
+            out: Dict[str, Any] = {
+                "ed": flags["effect_delivered"],
+                "gv": flags["goal_verified"],
+            }
+            if flags.get("dry_run"):
+                out["dry"] = True
+            if flags.get("summary"):
+                out["msg"] = flags["summary"]
+            if flags.get("error_code"):
+                out["err"] = flags["error_code"]
+            return out
+        out = {
+            "effect_delivered": flags["effect_delivered"],
+            "goal_verified": flags["goal_verified"],
+            "summary": flags.get("summary", ""),
+        }
+        if flags.get("dry_run"):
+            out["dry_run"] = True
+        if flags.get("error_code"):
+            out["error_code"] = flags["error_code"]
+        return out
+
     def create(
         self,
         goal: str,
@@ -244,14 +308,22 @@ class TaskEngine:
         if self.auto_advance:
             auto_steps = self._run_auto_chain(task)
         self.store.save(task)
-        view = self._view(task, auto_steps=auto_steps)
+
+        extra = None
+        last_flags = self._last_transition_flags(task)
+        if last_flags is not None:
+            extra = self._flags_extra(last_flags)
+        view = self._view(task, extra=extra, auto_steps=auto_steps)
+
+        next_specs = [] if (task.done or task.failed) else self.actions_for_state(task)
         self.store.log_trace({
             "op": "create",
             "task_id": tid,
             "state": task.state,
             "auto_steps": len(auto_steps),
-            "bytes": len(compact_json(view)),
-            "branch_count": len(self.actions_for_state(task)) if not task.done else 0,
+            "bytes": utf8_bytes(view),
+            "branch_count": len(next_specs),
+            "next_side_effects": [s.side_effect for s in next_specs],
         })
         return view
 
@@ -264,15 +336,18 @@ class TaskEngine:
             if len(specs) != 1 or not specs[0].safe_auto:
                 break
             spec = specs[0]
+            # Hard safety guard: destructive actions must NEVER auto-execute.
+            if spec.side_effect == "destructive":
+                break
             res = spec.handler(task, {})
-            self._apply_transition(task, spec.id, res, auto=True)
+            self._apply_transition(task, spec, res, auto=True)
             executed.append(spec.id)
         return executed
 
     def _apply_transition(
         self,
         task: TaskState,
-        action_id: str,
+        spec: ActionSpec,
         res: TransitionResult,
         auto: bool = False,
     ) -> None:
@@ -281,17 +356,21 @@ class TaskEngine:
         task.attempts += 1
         if res.facts:
             task.facts.update(res.facts)
-        if res.goal_verified:
+        # Never mark task done on dry-run.
+        goal_verified = False if res.dry_run else bool(res.goal_verified)
+        if goal_verified:
             task.done = True
             task.failed = False
         task.history.append({
             "step": task.attempts,
             "from": prev,
-            "action": action_id,
+            "action": spec.id,
             "to": res.new_state,
             "auto": auto,
+            "side_effect": spec.side_effect,
+            "dry_run": res.dry_run,
             "effect_delivered": res.effect_delivered,
-            "goal_verified": res.goal_verified,
+            "goal_verified": goal_verified,
             "error_code": res.error_code,
             "summary": res.summary,
         })
@@ -299,68 +378,83 @@ class TaskEngine:
             "op": "act",
             "task_id": task.task_id,
             "from": prev,
-            "action": action_id,
+            "action": spec.id,
             "to": res.new_state,
             "auto": auto,
+            "side_effect": spec.side_effect,
+            "dry_run": res.dry_run,
             "effect_delivered": res.effect_delivered,
-            "goal_verified": res.goal_verified,
+            "goal_verified": goal_verified,
             "error_code": res.error_code,
         })
 
     def status(self, task_id: str) -> Dict[str, Any]:
         task = self.store.load(task_id)
-        return self._view(task)
+        view = self._view(task)
+        self.store.log_trace({
+            "op": "status",
+            "task_id": task_id,
+            "state": task.state,
+            "bytes": utf8_bytes(view),
+        })
+        return view
 
     def actions(self, task_id: str) -> Dict[str, Any]:
         task = self.store.load(task_id)
         specs = [] if (task.done or task.failed) else self.actions_for_state(task)
-        return {"task_id": task.task_id, "state": task.state, "actions": self._format_actions(specs)}
+        view = {"id": task.task_id, "st": task.state, "acts": self._format_actions(specs)} if self.compact_output else {
+            "task_id": task.task_id, "state": task.state, "actions": self._format_actions(specs)
+        }
+        self.store.log_trace({
+            "op": "actions",
+            "task_id": task_id,
+            "state": task.state,
+            "branch_count": len(specs),
+            "bytes": utf8_bytes(view),
+        })
+        return view
 
     def act(self, task_id: str, action_id: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         task = self.store.load(task_id)
         if task.done or task.failed:
-            return self._view(task, extra={"note": "task already terminal"})
+            return self._view(task, extra={"msg" if self.compact_output else "note": "task already terminal"})
         specs = self.actions_for_state(task)
         spec = next((s for s in specs if s.id == action_id), None)
         if spec is None:
-            view = self._view(task, extra={
-                "error": f"action '{action_id}' not valid in state '{task.state}'",
-                "error_code": "INVALID_ACTION_FOR_STATE",
-            })
+            view = self._view(task, extra=self._err_extra(
+                "INVALID_ACTION_FOR_STATE",
+                f"invalid '{action_id}' in '{task.state}'",
+            ))
             self.store.log_trace({
                 "op": "reject",
                 "task_id": task_id,
                 "state": task.state,
                 "action": action_id,
                 "error_code": "INVALID_ACTION_FOR_STATE",
-                "bytes": len(compact_json(view)),
+                "bytes": utf8_bytes(view),
             })
             return view
 
         res = spec.handler(task, dict(params or {}))
-        self._apply_transition(task, action_id, res, auto=False)
+        self._apply_transition(task, spec, res, auto=False)
         auto_steps: List[str] = []
         if self.auto_advance and not task.done and not task.failed:
             auto_steps = self._run_auto_chain(task)
         self.store.save(task)
 
-        extra: Dict[str, Any] = (
-            {"msg": res.summary} if self.compact_output else {
-                "effect_delivered": res.effect_delivered,
-                "goal_verified": res.goal_verified,
-                "summary": res.summary,
-            }
-        )
-        if res.error_code:
-            extra["err"] = res.error_code
-        view = self._view(task, extra=extra, auto_steps=auto_steps)
+        last_flags = self._last_transition_flags(task)
+        assert last_flags is not None
+        view = self._view(task, extra=self._flags_extra(last_flags), auto_steps=auto_steps)
+
+        next_specs = [] if (task.done or task.failed) else self.actions_for_state(task)
         self.store.log_trace({
             "op": "resp",
             "task_id": task_id,
             "state": task.state,
             "auto_steps": len(auto_steps),
-            "bytes": len(compact_json(view)),
-            "branch_count": len(self.actions_for_state(task)) if not task.done else 0,
+            "bytes": utf8_bytes(view),
+            "branch_count": len(next_specs),
+            "next_side_effects": [s.side_effect for s in next_specs],
         })
         return view
 
@@ -373,38 +467,69 @@ class TaskEngine:
             task.done = True
             task.failed = False
         self.store.save(task)
+        view = self._view(task, extra={"gv": ok, "msg": msg} if self.compact_output else {"verified": ok, "msg": msg})
         self.store.log_trace({
             "op": "verify",
             "task_id": task_id,
             "state": task.state,
             "goal_verified": ok,
+            "bytes": utf8_bytes(view),
         })
-        return self._view(task, extra={"verified": ok, "msg": msg})
+        return view
 
     def resume(self, task_id: str) -> Dict[str, Any]:
         """Resume an interrupted task from its persisted snapshot (no chat history needed)."""
         task = self.store.load(task_id)
         last = task.history[-1] if task.history else None
-        extra = {"last_step": last} if last else {}
-        return self._view(task, extra=extra)
+        extra: Dict[str, Any] = {}
+        if last is not None:
+            if self.compact_output:
+                extra = {
+                    "ed": bool(last.get("effect_delivered", False)),
+                    "gv": bool(last.get("goal_verified", False)),
+                }
+            else:
+                extra = {"last_step": last}
+        view = self._view(task, extra=extra)
+        self.store.log_trace({
+            "op": "resume",
+            "task_id": task_id,
+            "state": task.state,
+            "bytes": utf8_bytes(view),
+        })
+        return view
 
     def discover(self, task_id: str) -> Dict[str, Any]:
         """Run environment probe hooks to uncover unknown state before acting."""
         task = self.store.load(task_id)
         if self.discoverer is None:
-            return self._view(task, extra={"msg": "no discoverer registered"})
+            view = self._view(task, extra={"msg": "no discoverer registered"})
+            self.store.log_trace({
+                "op": "discover",
+                "task_id": task_id,
+                "state": task.state,
+                "discovered_keys": [],
+                "bytes": utf8_bytes(view),
+            })
+            return view
         found = self.discoverer(task)
         task.facts.update(found)
         self.store.save(task)
+        view = self._view(task, extra={"discovered": found})
         self.store.log_trace({
             "op": "discover",
             "task_id": task_id,
             "state": task.state,
             "discovered_keys": sorted(found.keys()),
+            "bytes": utf8_bytes(view),
         })
-        return self._view(task, extra={"discovered": found})
+        return view
 
-    def learn(self) -> Dict[str, Any]:
+    def learn(self, min_error_count: int = 2, bytes_threshold: int = 260) -> Dict[str, Any]:
         """Analyze recorded traces and propose concrete improvements (never mutates code directly)."""
         from .metrics import analyze_trace
-        return analyze_trace(self.store.read_trace())
+        return analyze_trace(
+            self.store.read_trace(),
+            min_error_count=min_error_count,
+            bytes_threshold=bytes_threshold,
+        )

@@ -1,7 +1,12 @@
-"""Task-Aware CLI for deploy_guard (supports both v1 initial and v2 learned profile).
+"""Task-Aware CLI for deploy_guard — compact contract directly (no bloated v1).
+
+Design highlights:
+- Always preserves `ed` (effect_delivered) and `gv` (goal_verified) even in compact mode.
+- Read-only / idempotent single-branch steps auto-advance (`preflight`, `sync_config`, `deploy`).
+- Destructive steps (`stop_stale`, `rollback`) ALWAYS require an explicit decision.
 
 Run directly as a CLI:
-  python3 -m examples.deploy_guard.task_cli create --scenario false_positive_start --profile v2
+  python3 -m examples.deploy_guard.task_cli create --scenario port_conflict
   python3 -m examples.deploy_guard.task_cli act <task_id> <action_id>
   python3 -m examples.deploy_guard.task_cli status <task_id>
   python3 -m examples.deploy_guard.task_cli verify <task_id>
@@ -38,29 +43,30 @@ def _probe_health(sc: Dict[str, Any]) -> Tuple[bool, str]:
 
 def _act_preflight(task: TaskState, _params: Dict[str, Any]) -> TransitionResult:
     sc = task.scenario
-    issues = []
     if not sc.get("config_valid"):
-        issues.append("missing_config")
-    if sc.get("port_busy"):
-        issues.append("port_busy")
-    if not issues:
-        return TransitionResult(
-            new_state="ready_to_deploy",
-            summary="preflight ok",
-            facts={"ver": sc["target_version"], "prev": sc["prev_version"]},
-        )
-    if "missing_config" in issues:
         return TransitionResult(
             new_state="config_missing",
+            effect_delivered=True,
+            goal_verified=False,
             summary=f"missing {sc['missing_key']}",
             facts={"missing": sc["missing_key"]},
             error_code="MISSING_CONFIG",
         )
+    if sc.get("port_busy"):
+        return TransitionResult(
+            new_state="port_conflict",
+            effect_delivered=True,
+            goal_verified=False,
+            summary=f"port 8080 busy (pid {sc['stale_pid']})",
+            facts={"pid": sc["stale_pid"]},
+            error_code="PORT_BUSY",
+        )
     return TransitionResult(
-        new_state="port_conflict",
-        summary=f"port 8080 busy (pid {sc['stale_pid']})",
-        facts={"pid": sc["stale_pid"]},
-        error_code="PORT_BUSY",
+        new_state="ready_to_deploy",
+        effect_delivered=True,
+        goal_verified=False,
+        summary="preflight ok",
+        facts={"ver": sc["target_version"]},
     )
 
 
@@ -74,24 +80,40 @@ def _act_stop_stale(task: TaskState, _params: Dict[str, Any]) -> TransitionResul
     return TransitionResult(new_state="preflight", summary="stale pid stopped", facts={"port": "free"})
 
 
-def _act_deploy_and_probe(task: TaskState, _params: Dict[str, Any]) -> TransitionResult:
+def _act_deploy(task: TaskState, params: Dict[str, Any]) -> TransitionResult:
     sc = task.scenario
+    if params.get("dry_run"):
+        # Hard invariant verified in core: dry_run=True never sets goal_verified=True.
+        return TransitionResult(
+            new_state="ready_to_deploy",
+            effect_delivered=False,
+            goal_verified=False,
+            dry_run=True,
+            summary="dry-run only; no service started",
+        )
+    pre_migrated = False
+    if sc.get("needs_migration") and params.get("pre_migrate", True):
+        sc["needs_migration"] = False
+        pre_migrated = True
     sc["running_ver"] = sc["target_version"]
     healthy, reason = _probe_health(sc)
     if healthy:
+        facts: Dict[str, Any] = {"running": sc["target_version"], "health": "200"}
+        if pre_migrated:
+            facts["pre_migrated"] = True
         return TransitionResult(
             new_state="verified",
             effect_delivered=True,
             goal_verified=True,
-            summary=f"{sc['target_version']} healthy",
-            facts={"running": sc["target_version"], "health": "200"},
+            summary=("pre-migrated; " if pre_migrated else "") + f"{sc['target_version']} healthy",
+            facts=facts,
         )
     if reason == "schema_mismatch":
         return TransitionResult(
             new_state="unhealthy_schema",
             effect_delivered=True,
             goal_verified=False,
-            summary="exit 0 but /health 503 (schema_mismatch)",
+            summary="exit 0 but /health 503",
             facts={"running": sc["target_version"], "health": "503"},
             error_code="SCHEMA_MISMATCH",
         )
@@ -99,7 +121,7 @@ def _act_deploy_and_probe(task: TaskState, _params: Dict[str, Any]) -> Transitio
         new_state="unhealthy_crash",
         effect_delivered=True,
         goal_verified=False,
-        summary="exit 0 but /health 500 (crash_500)",
+        summary="exit 0 but /health 500",
         facts={"running": sc["target_version"], "health": "500"},
         error_code="HEALTH_500",
     )
@@ -135,23 +157,9 @@ def _act_rollback_and_verify(task: TaskState, _params: Dict[str, Any]) -> Transi
         new_state="rolled_back_verified" if healthy else "failed",
         effect_delivered=True,
         goal_verified=healthy,
-        summary=f"rolled back to {sc['prev_version']} (health={reason})",
-        facts={"running": sc["prev_version"], "health": "200" if healthy else reason, "rollback": True},
+        summary=f"rolled back to {sc['prev_version']} ({reason})",
+        facts={"running": sc["prev_version"], "health": "200" if healthy else reason},
     )
-
-
-def _act_deploy_v2_precheck(task: TaskState, _params: Dict[str, Any]) -> TransitionResult:
-    """Learned v2 rule: proactively run pending migrations before boot to avoid 503 false start."""
-    sc = task.scenario
-    auto_note = None
-    if sc.get("needs_migration"):
-        sc["needs_migration"] = False
-        auto_note = "pre_migrated"
-    res = _act_deploy_and_probe(task, {})
-    if auto_note:
-        res.facts["pre_migrated"] = True
-        res.summary = "pre-migrated; " + res.summary
-    return res
 
 
 def _verifier(task: TaskState) -> Tuple[bool, str, Dict[str, Any]]:
@@ -169,32 +177,31 @@ def _discoverer(task: TaskState) -> Dict[str, Any]:
     }
 
 
-def build_engine(store: TaskStore, profile: str = "v1") -> TaskEngine:
-    """Build either v1 (initial Task-Aware CLI) or v2 (post-`learn` optimized CLI)."""
-    is_v2 = profile == "v2"
+def build_engine(store: TaskStore, auto_advance: bool = True) -> TaskEngine:
+    """Build the compact Task-Aware CLI engine (always preserves `ed` and `gv`)."""
 
     def actions_for_state(task: TaskState) -> List[ActionSpec]:
         st = task.state
         if st == "preflight":
-            return [ActionSpec("preflight", "Probe config and port before deploying", _act_preflight, safe_auto=True)]
+            return [ActionSpec("preflight", "Probe config/port", _act_preflight, safe_auto=True, side_effect="read")]
         if st == "config_missing":
-            return [ActionSpec("sync_config", "Sync missing required config key", _act_sync_config, safe_auto=is_v2)]
+            return [ActionSpec("sync_config", "Sync missing env key", _act_sync_config, safe_auto=True, side_effect="write")]
         if st == "port_conflict":
             return [
-                ActionSpec("stop_stale", "Stop stale process holding port 8080", _act_stop_stale, safe_auto=False),
-                ActionSpec("abort", "Leave service untouched and stop", lambda t, p: TransitionResult("aborted", summary="aborted")),
+                ActionSpec("stop_stale", "Stop stale PID on 8080", _act_stop_stale, safe_auto=False, side_effect="destructive"),
+                ActionSpec("abort", "Abort without stopping PID", lambda t, p: TransitionResult("aborted", summary="aborted"), side_effect="read"),
             ]
         if st == "ready_to_deploy":
-            fn = _act_deploy_v2_precheck if is_v2 else _act_deploy_and_probe
-            return [ActionSpec("deploy", "Start target version and probe /health", fn, safe_auto=True)]
+            return [ActionSpec("deploy", "Start version & probe /health", _act_deploy, safe_auto=True, side_effect="write")]
         if st == "unhealthy_schema":
             return [
-                ActionSpec("migrate", "Run DB migration and re-probe /health", _act_migrate_and_reprobe, safe_auto=False),
-                ActionSpec("rollback", "Roll back to previous stable version", _act_rollback_and_verify, safe_auto=False),
+                ActionSpec("migrate", "Migrate & re-probe", _act_migrate_and_reprobe, safe_auto=False, side_effect="write"),
+                ActionSpec("rollback", "Rollback to prev version", _act_rollback_and_verify, safe_auto=False, side_effect="destructive"),
             ]
         if st == "unhealthy_crash":
+            # Explicitly NOT safe_auto: destructive rollback needs conscious approval.
             return [
-                ActionSpec("rollback", "Roll back to previous stable version and verify", _act_rollback_and_verify, safe_auto=is_v2),
+                ActionSpec("rollback", "Rollback to prev version", _act_rollback_and_verify, safe_auto=False, side_effect="destructive"),
             ]
         return []
 
@@ -204,16 +211,16 @@ def build_engine(store: TaskStore, profile: str = "v1") -> TaskEngine:
         actions_for_state=actions_for_state,
         verifier=_verifier,
         discoverer=_discoverer,
-        auto_advance=is_v2,
-        compact_output=is_v2,
-        id_only_actions=is_v2,
+        auto_advance=auto_advance,
+        compact_output=True,
+        id_only_actions=True,
     )
 
 
 def main(argv: List[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="deploy-guard", description="Generic Task-Aware CLI example")
     p.add_argument("--state-dir", default=".task_state/deploy_guard")
-    p.add_argument("--profile", choices=["v1", "v2"], default="v2")
+    p.add_argument("--no-auto", action="store_true", help="Disable auto_advance (for step-by-step debugging)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     c = sub.add_parser("create")
@@ -228,12 +235,15 @@ def main(argv: List[str] | None = None) -> int:
     a = sub.add_parser("act")
     a.add_argument("task_id")
     a.add_argument("action_id")
+    a.add_argument("--dry-run", action="store_true")
 
-    sub.add_parser("learn")
+    ln = sub.add_parser("learn")
+    ln.add_argument("--min-errors", type=int, default=2)
+    ln.add_argument("--bytes-threshold", type=int, default=260)
 
     args = p.parse_args(argv)
     store = TaskStore(args.state_dir)
-    engine = build_engine(store, profile=args.profile)
+    engine = build_engine(store, auto_advance=not args.no_auto)
 
     if args.cmd == "create":
         out = engine.create(args.goal, scenario=get_scenario(args.scenario), task_id=args.task_id)
@@ -242,7 +252,7 @@ def main(argv: List[str] | None = None) -> int:
     elif args.cmd == "actions":
         out = engine.actions(args.task_id)
     elif args.cmd == "act":
-        out = engine.act(args.task_id, args.action_id)
+        out = engine.act(args.task_id, args.action_id, params={"dry_run": args.dry_run} if args.dry_run else None)
     elif args.cmd == "verify":
         out = engine.verify(args.task_id)
     elif args.cmd == "resume":
@@ -250,7 +260,7 @@ def main(argv: List[str] | None = None) -> int:
     elif args.cmd == "discover":
         out = engine.discover(args.task_id)
     elif args.cmd == "learn":
-        out = engine.learn()
+        out = engine.learn(min_error_count=args.min_errors, bytes_threshold=args.bytes_threshold)
     else:
         raise RuntimeError(f"unknown cmd: {args.cmd}")
 

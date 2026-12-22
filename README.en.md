@@ -8,57 +8,51 @@ A minimal, zero-dependency (Python stdlib only) reference framework, runnable ex
 
 ---
 
-## Why Task-Aware CLIs?
+## Design Principles (Compact Contract Directly)
 
-Classic stateless atomic CLIs create four bottlenecks for AI agents:
-1. **Tool-space explosion**: exposing 12–90 commands every turn inflates prompts and increases wrong choices.
-2. **Verbose stdout bloat**: multi-line raw logs accumulate across turns, hurting prefill latency and token cost.
-3. **False-positive success**: exit code `0` ≠ goal verified.
-4. **Unstructured learning**: lessons stay trapped in chat history or growing Markdown docs instead of becoming tested state transitions.
+A common mistake is building a verbose JSON intermediate version first — in practice it cuts turns while **inflating** bytes by +19% to +54%. This framework defaults directly to the **compact contract** with three hard invariants:
+
+1. **Always preserve `ed` & `gv`**: even in `compact_output=True`, `ed` (`effect_delivered`) and `gv` (`goal_verified`) are returned, and error keys are unified (`err` in compact mode, `error_code` otherwise).
+2. **`dry-run` never fake-verifies**: `TransitionResult(dry_run=True)` forces `goal_verified=False` and leaves `done=False`.
+3. **Side-effect-guarded `auto_advance`**: actions declare `read` / `write` / `destructive`. Destructive actions (including `rollback` without a safe generic primitive) are **hard-blocked from auto-execution**.
 
 ---
 
-## 3-Stage Benchmark (Runnable Example)
+## Before / After Benchmark
 
-[`examples/deploy_guard/`](examples/deploy_guard/) simulates 5 deterministic offline deployment scenarios (clean deploy, port conflict, **exit-0 but HTTP 503 false start**, config drift, and bad-release rollback verification):
+[`examples/deploy_guard/`](examples/deploy_guard/) runs 5 deterministic offline scenarios (clean deploy, port conflict, **exit-0 / HTTP 503 false start**, config drift, and bad-release rollback verification):
 
 ```bash
 python3 examples/deploy_guard/benchmark.py
 ```
 
-| Stage | Success | Verified | Agent Turns | Auto Steps | Output Bytes | Approx Tokens | Avg Candidates | Search Space |
+| Stage | Success | Verified | Turns (Avg) | Auto Steps | UTF-8 Bytes | Approx Tokens | Avg Candidates | Actual Path Space |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| v0 Stateless CLI | 100% | 100% | 29 | 0 | 5,642 | 1,485 | 12.00 | 20,736 |
-| v1 Task-Aware (initial) | 100% | 100% | 21 | 0 | **6,724** | **1,769** | 1.12 | 2 |
-| v2 Task-Aware (learned) | 100% | 100% | **6** | **14** | **1,103** | **290** | 2.00 | 16 |
+| Stateless CLI | 100% | 100% | 29 (5.8) | 0 | 5,642 | 1,485 | 12.00 | 14,983,834 |
+| Task-Aware CLI (compact + `ed`/`gv`) | 100% | 100% | **7 (1.4)** | **13** | **1,488** | **391** | **1.50** | **1.20** |
 
-**v2 vs v0 baseline:**
-- Output tokens: **−80.5%** (`1,485 → 290`)
-- Agent turns: **−79.3%** (`29 → 6`)
-- Deterministic single-branch steps auto-executed: **14**
-- Theoretical search space: **1,296× smaller** (`20,736 → 16`)
+- Output tokens: **−73.7%** (`1,485 → 391`); UTF-8 bytes: **−73.6%** (`5,642 → 1,488`)
+- Agent turns: **−75.9%** (`29 → 7`), with 13 safe read-only/idempotent auto-advanced steps
+- Destructive ops (`stop_stale`, `rollback`) stay **manual**
+- `verify_rate_regression: False` (`delta = 0.0`)
 
-> **The honest v1 trap**: wrapping commands in verbose JSON initially cut turns (`29 → 21`) while **increasing** total bytes (`5,642 → 6,724`). Running `task learn` over `trace.jsonl` surfaced the bloat, single-branch auto-advance candidates, and recovery rules — enabling v2 to achieve an 80.5% token reduction.
+> Note: byte/token metrics cover the **JSON/text control plane only** (UTF-8), not multimodal screenshot tokens. `Actual Path Space` is the mean per-task product of executed branching factors (`Π branch_count_i`) instead of a hardcoded fixed depth.
 
 ---
 
 ## Quick Start
 
 ```bash
-# Run unit tests + token-budget regression gates
+# Run all 8 unit tests & regression gates
 python3 -m unittest discover -s tests -v
 
 # Try the CLI interactively
-python3 -m examples.deploy_guard.task_cli --profile v2 create --scenario port_conflict
-python3 -m examples.deploy_guard.task_cli --profile v2 act <TASK_ID> stop_stale
-python3 -m examples.deploy_guard.task_cli --profile v2 learn
+python3 -m examples.deploy_guard.task_cli create --scenario port_conflict
+python3 -m examples.deploy_guard.task_cli act <TASK_ID> stop_stale
+python3 -m examples.deploy_guard.task_cli learn --min-errors 2 --bytes-threshold 260
 ```
 
-## The 8 Standard Primitives
-
-`create` · `status` · `actions` · `act` · `verify` · `resume` · `discover` · `learn`
-
-See [METHODOLOGY.md](METHODOLOGY.md) (Chinese) and [prompts/iterate-task-cli.md](prompts/iterate-task-cli.md) for the **Propose → Test → Promote** flywheel and a reusable AI coding-agent prompt template.
+See [METHODOLOGY.md](METHODOLOGY.md) (Chinese) and [prompts/iterate-task-cli.md](prompts/iterate-task-cli.md) for the **Propose → Test → Promote** loop, GUI/side-effect constraints, and reusable AI coding-agent SOP.
 
 ## License
 
