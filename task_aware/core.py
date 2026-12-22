@@ -33,6 +33,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 
+from .params import ParamSpec
+
+
 VALID_SIDE_EFFECTS = ("read", "write", "destructive")
 
 
@@ -65,6 +68,7 @@ class ActionSpec:
     cost_class: str = "control"  # "control" | "vision" | "external"
     requires_explicit_gate: bool = False
     escape: bool = False
+    params: Optional[ParamSpec] = None
 
     def __post_init__(self) -> None:
         if self.side_effect not in VALID_SIDE_EFFECTS:
@@ -73,6 +77,8 @@ class ActionSpec:
             raise ValueError(f"invalid cost_class: {self.cost_class!r}")
         if not all(isinstance(v, bool) for v in (self.safe_auto, self.idempotent, self.requires_explicit_gate, self.escape)):
             raise TypeError("action safety flags must be booleans")
+        if self.params is not None and not isinstance(self.params, ParamSpec):
+            raise TypeError("params must be a ParamSpec")
         if self.escape and self.side_effect != "read":
             raise ValueError("escape must be read-only")
         if self.side_effect == "read":
@@ -80,7 +86,7 @@ class ActionSpec:
 
     @property
     def auto_eligible(self) -> bool:
-        if self.escape or not self.safe_auto or self.side_effect == "destructive":
+        if self.params is not None or self.escape or not self.safe_auto or self.side_effect == "destructive":
             return False
         if self.requires_explicit_gate or self.cost_class == "vision":
             return False
@@ -581,7 +587,7 @@ class TaskEngine:
             "next_idempotent": [s.idempotent for s in next_specs],
             "next_auto_eligible": [s.auto_eligible for s in next_specs],
             "next_cost_classes": [s.cost_class for s in next_specs],
-            "next_explicit_gates": [s.requires_explicit_gate or s.escape for s in next_specs],
+            "next_explicit_gates": [s.requires_explicit_gate or s.escape or s.params is not None for s in next_specs],
         }
 
     def _exists(self, task_id: str) -> bool:
@@ -1058,6 +1064,8 @@ class TaskEngine:
             "idempotent": s.idempotent, "cost_class": s.cost_class,
             "requires_explicit_gate": s.requires_explicit_gate,
             **({"escape": True} if s.escape else {}),
+            **({"params": list(s.params.names), "required": list(s.params.required),
+                "scope": list(s.params.scope), "aliases": s.params.aliases} if s.params else {}),
             "auto_eligible": s.auto_eligible, "can_preview": s.preview is not None or s.side_effect == "read",
         } for s in specs] if describe else self._format_actions(specs)
         view = {"id": task.task_id, "st": task.state, "acts": entries} if self.compact_output else {
@@ -1168,14 +1176,27 @@ class TaskEngine:
             return view
 
         spec = next((s for s in specs if s.id == action_id), None)
-        call_params = dict(params or {})
-        if spec is None or not isinstance(call_params.get("dry_run", False), bool):
+        call_params = dict(params) if isinstance(params, dict) else {}
+        resolved = {}
+        param_error = "expected a dictionary" if params is not None and not isinstance(params, dict) else None
+        if spec and spec.params is not None and not param_error:
+            try:
+                call_params, sources = spec.params.resolve(call_params, writing=spec.side_effect != "read")
+                resolved = {"resolved": sources}
+            except ValueError as exc:
+                param_error = str(exc)
+        if spec is None or param_error or not isinstance(call_params.get("dry_run", False), bool):
             if spec is None:
                 err_code = "REVERIFY_WRITE_BLOCKED" if task.reverify_failed else "INVALID_ACTION_FOR_STATE"
                 if task.write_locked:
                     err_code = ("PENDING_OUTCOME_UNKNOWN" if task.pending_action is not None
                                 else "ACCEPTED_UNVERIFIED")
                 extra = self._err_extra(err_code, f"invalid '{action_id}' in '{task.state}'")
+            elif param_error:
+                err_code = "INVALID_PARAMS"
+                extra = self._err_extra(err_code, param_error)
+                if spec.params:
+                    extra["allowed"] = list(spec.params.names)
             else:
                 err_code = "INVALID_DRY_RUN"
                 extra = self._err_extra(err_code, "dry_run must be a boolean")
@@ -1198,7 +1219,7 @@ class TaskEngine:
             assert spec.side_effect == "read"
             probe = spec.preview if requested_dry and spec.preview else spec.handler
             result = probe(copy.deepcopy(task), call_params)
-            extra = {}
+            extra = dict(resolved)
             if requested_dry or result.dry_run:
                 extra["dry" if self.compact_output else "dry_run"] = True
                 extra.update(self._delivery_flags(task, rejected=True))
@@ -1262,7 +1283,7 @@ class TaskEngine:
                 "summary": res.summary,
             }
             inspected = self._inspect_specs(task)
-            view = self._view(task, extra=self._flags_extra(preview_flags), _inspected=inspected)
+            view = self._view(task, extra={**self._flags_extra(preview_flags), **resolved}, _inspected=inspected)
             self.store.log_trace({
                 "op": "resp",
                 "task_id": task_id,
@@ -1312,7 +1333,7 @@ class TaskEngine:
             "error_code": explicit_err,
             "summary": explicit_summary,
         }
-        extra = self._flags_extra(resp_flags)
+        extra = {**self._flags_extra(resp_flags), **resolved}
         extra.update(self._auto_stop_extra(stop_reason, has_err=bool(explicit_err), has_dry=False))
         inspected = self._inspect_specs(task)
         view = self._view(

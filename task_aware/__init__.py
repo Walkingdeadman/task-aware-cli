@@ -8,6 +8,7 @@ from .core import (
     TransitionResult,
     compact_json,
 )
+from .params import ParamSpec
 from .metrics import (
     RunReport,
     analyze_trace,
@@ -18,6 +19,7 @@ from .metrics import (
 
 __all__ = [
     "ActionSpec",
+    "ParamSpec",
     "RunReport",
     "TaskEngine",
     "TaskState",

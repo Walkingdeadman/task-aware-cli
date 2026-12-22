@@ -40,3 +40,7 @@ python3 -m examples.deploy_guard.task_cli create --scenario clean_deploy --dry-r
 仅将只读的放弃或转人工动作声明为 `ActionSpec(..., escape=True)`。它仍然可选，永不自动执行，也不计入正常分支数。多个正常候选停在 `await_decision`，只剩退出动作停在 `escape_only`。
 
 自动链中，低成本只读处理器可返回 `TransitionResult(task.state, error_code="INDEX_LAG", retryable=True)`。仅在原状态、原动作、原风险仍匹配时再读一次，消耗总步数预算。两次调用均进入 auto 和轨迹。外部高成本操作、显式调用、未决写入和所有写动作均不隐式重试。幂等声明本身无法证明这一次写入从未被下游接受。
+
+## 参数和作用域
+
+对需要明确目标的动作，使用 `ActionSpec(..., params=ParamSpec(required=("file",), defaults={"target": "demo"}, aliases={"dest": "target"}, scope=("target",)))`。从 `task_aware` 导入两者。未知参数、别名冲突和遗漏必填项在调用处理器之前以 `INVALID_PARAMS` 拒绝。写入和破坏性动作的 scope 必须显式传入非空字符串。响应的 `resolved` 只回显各参数的来源（explicit 或 default）。带参数契约的动作需显式选择。未声明契约时仍支持原有自由参数。业务类型、目标权限和资源版本仍由适配器核验。
