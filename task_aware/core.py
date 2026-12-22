@@ -20,6 +20,7 @@ Design principles:
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import json
 import os
@@ -272,7 +273,15 @@ class TaskStore:
                 f.write(json.dumps(task.to_dict(), ensure_ascii=False, indent=2))
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp, target)
+            # Retry only the atomic swap of the same flushed bytes, never the action.
+            for attempt in range(4):
+                try:
+                    os.replace(tmp, target)
+                    break
+                except OSError as exc:
+                    if attempt == 3 or exc.errno not in (errno.EACCES, errno.EPERM, errno.EBUSY):
+                        raise
+                    time.sleep(0.01 * (attempt + 1))
         except Exception:
             try:
                 os.unlink(tmp)
@@ -297,15 +306,24 @@ class TaskStore:
 
     def log_trace(self, event: Dict[str, Any]) -> None:
         event = {"ts": utc_ts(), **event}
-        with self.trace_path.open("a", encoding="utf-8") as f:
-            f.write(compact_json(event) + "\n")
+        with self.trace_path.open("ab+") as f:
+            # Delimit a torn final record before appending the next good one.
+            if f.tell():
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":
+                    f.write(b"\n")
+            f.write((compact_json(event) + "\n").encode("utf-8"))
 
     def read_trace(self) -> List[Dict[str, Any]]:
         self.last_skipped_trace_lines = 0
         if not self.trace_path.exists():
             return []
+        with self.trace_path.open("rb") as stream:
+            return self._decode_trace(stream)
+
+    def _decode_trace(self, stream) -> List[Dict[str, Any]]:
         rows: List[Dict[str, Any]] = []
-        for raw_line in self.trace_path.read_bytes().split(b"\n"):
+        for raw_line in stream:
             raw_line = raw_line.strip()
             if not raw_line:
                 continue

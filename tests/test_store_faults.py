@@ -20,6 +20,41 @@ class StoreFaultTests(unittest.TestCase):
         self.root = Path(tmp.name)
         self.store = TaskStore(self.root)
 
+    def test_busy_result_swap_retries_only_same_snapshot(self):
+        for code in (errno.EACCES, errno.EPERM, errno.EBUSY, errno.EIO):
+            for transient in (False, True):
+                with self.subTest(code=code, transient=transient):
+                    attempts, writes = [], []
+                    original = os.replace
+
+                    def swap(src, dst):
+                        if writes:
+                            attempts.append((src, dst))
+                            if not transient or len(attempts) == 1:
+                                raise OSError(code, "simulated lock")
+                        original(src, dst)
+
+                    def send(task, params):
+                        writes.append(task.pending_action["id"])
+                        return TransitionResult("done", goal_verified=True)
+
+                    engine = TaskEngine(self.store, "start", lambda t: [ActionSpec("send", "", send)],
+                                        self._no_verify)
+                    tid = engine.create("send")["id"]
+                    with patch("task_aware.core.os.replace", swap), patch("task_aware.core.time.sleep") as sleep:
+                        if transient and code != errno.EIO:
+                            self.assertTrue(engine.act(tid, "send")["gv"])
+                            self.assertEqual(len(attempts), 2)
+                        else:
+                            with self.assertRaises(OSError):
+                                engine.act(tid, "send")
+                            self.assertEqual(engine.resume(tid)["pending"], "send")
+                            self.assertEqual(len(attempts), 1 if code == errno.EIO else 4)
+                        self.assertEqual(sleep.call_count, len(attempts) - 1)
+                        self.assertEqual(len(set(attempts)), 1)
+                        self.assertEqual(len(writes), 1)
+                        self.assertFalse(list(self.root.glob(".tmp-*")))
+
     def _no_verify(self, task):
         return False, "", {}
 

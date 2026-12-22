@@ -312,10 +312,10 @@ class ActionContractTests(unittest.TestCase):
         self.store.log_trace({"op": "status", "state": "B"})
 
         rows = self.store.read_trace()
-        self.assertEqual([r.get("state") for r in rows], ["A"])
+        self.assertEqual([r.get("state") for r in rows], ["A", "B"])
         self.assertEqual(self.store.last_skipped_trace_lines, 1)
         summary = TaskEngine(self.store, "screen", lambda t: [], self._no_verify).learn()
-        self.assertEqual(summary["events_analyzed"], 1)
+        self.assertEqual(summary["events_analyzed"], 2)
 
     # ── L01: Projected discover() ──────────────────────────────────────────
 
