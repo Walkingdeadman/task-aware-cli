@@ -541,6 +541,54 @@ class DeployGuardTests(unittest.TestCase):
         self.assertTrue(imp2["accuracy_regression"])
         self.assertTrue(imp2["false_positive_regression"])
 
+    def test_verify_failure_reason_and_discover_error_enter_trace_and_learn(self):
+        # Issue #15: verify error_code & discover exceptions flow into trace and learn()
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(tmp)
+            eng = TaskEngine(
+                store, "start",
+                lambda t: [ActionSpec("probe", "p", lambda s, p: TransitionResult("observed", goal_verified=True), side_effect="read")],
+                lambda t: (False, "ROOT_MISMATCH: evidence changed", {}),
+                discoverer=lambda t: (_ for _ in ()).throw(RuntimeError("probe timeout")),
+                auto_advance=False,
+            )
+            eng.create("diag", task_id="T15")
+            for _ in range(2):
+                v = eng.verify("T15")
+                self.assertEqual(v["err"], "ROOT_MISMATCH")
+                d = eng.discover("T15")
+                self.assertEqual(d["err"], "DISCOVER_RUNTIMEERROR")
+            learned = eng.learn(min_error_count=2)
+            codes = {p["error_code"] for p in learned["proposals"] if p["kind"] == "new_recovery_rule"}
+            self.assertIn("ROOT_MISMATCH", codes)
+            self.assertIn("DISCOVER_RUNTIMEERROR", codes)
+
+    def test_distinct_task_ids_never_collide_on_punctuation_or_case(self):
+        # Issue #16: build.1 vs build1 and UI-A vs ui-a must stay completely isolated
+        for a, b in [("build.1", "build1"), ("UI-A", "ui-a"), ("build-1", "build-2")]:
+            with tempfile.TemporaryDirectory() as tmp:
+                store = TaskStore(tmp)
+                calls = []
+                def probe(t, p):
+                    calls.append(t.task_id)
+                    return TransitionResult("end", goal_verified=t.scenario["matches"])
+                e = TaskEngine(
+                    store, "start",
+                    lambda t: [ActionSpec("probe", "", probe, safe_auto=True, side_effect="read")] if t.state == "start" else [],
+                    lambda t: (False, "", {}),
+                )
+                r1 = e.create("check", {"matches": True}, a)
+                r2 = e.create("check", {"matches": False}, b)
+                self.assertEqual(calls, [a, b])
+                self.assertTrue(r1["gv"])
+                self.assertFalse(r2["gv"])
+                self.assertEqual(store.load(a).task_id, a)
+                self.assertEqual(store.load(b).task_id, b)
+                # Same ID still replays idempotently
+                rep = e.create("check", {"matches": False}, a)
+                self.assertTrue(rep["replayed"])
+                self.assertEqual(len(calls), 2)
+
     def test_all_scenarios_verify_and_meet_token_budget_gate(self):
         r_base = run_stateless_baseline()
         r_ta, learn_report = run_task_aware()

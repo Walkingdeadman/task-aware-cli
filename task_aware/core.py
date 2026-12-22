@@ -20,8 +20,10 @@ Design principles:
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
+import re
 import tempfile
 import time
 import uuid
@@ -181,13 +183,21 @@ class TaskStore:
         self.trace_path = self.root / "trace.jsonl"
 
     def _task_path(self, task_id: str) -> Path:
-        safe = "".join(c for c in task_id if c.isalnum() or c in "-_")
-        if not safe:
+        if not task_id or not isinstance(task_id, str):
             raise ValueError(f"invalid task_id: {task_id!r}")
-        return self.root / f"{safe}.json"
+        # Issue #16 fix: collision-free, case-insensitive-safe mapping (works on Windows/macOS/Linux
+        # for punctuation, casing, CJK, and reserved names like CON/NUL).
+        digest = hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:20]
+        return self.root / f"t-{digest}.json"
 
     def exists(self, task_id: str) -> bool:
-        return self._task_path(task_id).exists()
+        p = self._task_path(task_id)
+        if not p.exists():
+            return False
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if data.get("task_id") != task_id:
+            raise ValueError(f"task_id collision: requested {task_id!r}, stored {data.get('task_id')!r}")
+        return True
 
     def save(self, task: TaskState) -> None:
         task.updated_at = utc_ts()
@@ -210,7 +220,10 @@ class TaskStore:
         p = self._task_path(task_id)
         if not p.exists():
             raise FileNotFoundError(f"task not found: {task_id}")
-        return TaskState.from_dict(json.loads(p.read_text(encoding="utf-8")))
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if data.get("task_id") != task_id:
+            raise ValueError(f"task_id collision: requested {task_id!r}, stored {data.get('task_id')!r}")
+        return TaskState.from_dict(data)
 
     def log_trace(self, event: Dict[str, Any]) -> None:
         event = {"ts": utc_ts(), **event}
@@ -804,9 +817,24 @@ class TaskEngine:
 
     def verify(self, task_id: str) -> Dict[str, Any]:
         task = self.store.load(task_id)
-        ok, msg, facts = self.verifier(task)
+        raw_res = self.verifier(task)
+        err_code: Optional[str] = None
+        if isinstance(raw_res, dict):
+            ok = bool(raw_res.get("ok"))
+            msg = str(raw_res.get("msg", ""))
+            facts = raw_res.get("facts") or {}
+            err_code = raw_res.get("error_code")
+        elif len(raw_res) == 4:
+            ok, msg, facts, err_code = raw_res
+        else:
+            ok, msg, facts = raw_res
         if facts:
             task.facts.update(facts)
+        # Issue #15: extract UPPER_SNAKE error code prefix (e.g. "ROOT_MISMATCH: ...") if verifier omitted one.
+        if not ok and not err_code and isinstance(msg, str):
+            m = re.match(r"^([A-Z][A-Z0-9_]{2,})\s*:", msg.strip())
+            if m:
+                err_code = m.group(1)
         # Issue #5 & #10 fix: persist goal_verified AND clear `done` on re-verification failure
         # without re-opening write actions (`reverify_failed=True`).
         was_verified = task.done or task.goal_verified is True or task.reverify_failed
@@ -821,21 +849,26 @@ class TaskEngine:
         elif was_verified:
             task.done = False
             task.reverify_failed = True
-            task.last_error_code = "REVERIFY_FAILED"
+            task.last_error_code = err_code or "REVERIFY_FAILED"
+        elif err_code:
+            task.last_error_code = err_code
         self.store.save(task)
         extra: Dict[str, Any] = {"gv": bool(ok), "msg": msg} if self.compact_output else {"verified": bool(ok), "msg": msg}
         if task.last_effect_delivered is not None:
             extra["ed" if self.compact_output else "effect_delivered"] = bool(task.last_effect_delivered)
-        if task.last_error_code:
-            extra["err" if self.compact_output else "error_code"] = task.last_error_code
+        if not ok and (err_code or task.last_error_code):
+            extra["err" if self.compact_output else "error_code"] = err_code or task.last_error_code
         view = self._view(task, extra=extra)
-        self.store.log_trace({
+        v_ev: Dict[str, Any] = {
             "op": "verify",
             "task_id": task_id,
             "state": task.state,
             "goal_verified": bool(ok),
             "bytes": utf8_bytes(view),
-        })
+        }
+        if not ok and (err_code or task.last_error_code):
+            v_ev["error_code"] = err_code or task.last_error_code
+        self.store.log_trace(v_ev)
         return view
 
     def resume(self, task_id: str) -> Dict[str, Any]:
@@ -876,7 +909,20 @@ class TaskEngine:
                 "bytes": utf8_bytes(view),
             })
             return view
-        found = self.discoverer(task)
+        try:
+            found = self.discoverer(task)
+        except Exception as exc:
+            err_code = f"DISCOVER_{type(exc).__name__.upper()}"
+            view = self._view(task, extra=self._err_extra(err_code, str(exc)))
+            self.store.log_trace({
+                "op": "discover",
+                "task_id": task_id,
+                "state": task.state,
+                "error_code": err_code,
+                "discovered_keys": [],
+                "bytes": utf8_bytes(view),
+            })
+            return view
         if replace_obs:
             task.obs = dict(found)
         else:

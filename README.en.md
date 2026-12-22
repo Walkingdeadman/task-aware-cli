@@ -43,7 +43,7 @@ python3 examples/deploy_guard/benchmark.py
 ## Quick Start
 
 ```bash
-# Run all 20 unit tests & regression gates
+# Run all 22 unit tests & regression gates
 python3 -m unittest discover -s tests -v
 
 # Try the CLI interactively

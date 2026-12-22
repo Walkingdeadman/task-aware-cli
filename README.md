@@ -60,7 +60,7 @@ python3 -m examples.deploy_guard.task_cli resume <TASK_ID>
 python3 -m examples.deploy_guard.task_cli learn --min-errors 2 --bytes-threshold 260
 ```
 
-运行全部单元测试与回归门禁（20 项）：
+运行全部单元测试与回归门禁（22 项）：
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -81,7 +81,7 @@ task-aware-cli/
 │   ├── task_cli.py         # 紧凑契约 Task-Aware CLI
 │   └── benchmark.py        # 一键前后对比脚本
 ├── tests/
-│   └── test_example.py     # 20 项单测与回归门禁
+│   └── test_example.py     # 22 项单测与回归门禁
 ├── docs/
 │   └── EDGE_AGENTS.md      # 端侧小模型分层、三层按需感知与真实对照实验协议
 ├── prompts/

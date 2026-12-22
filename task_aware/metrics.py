@@ -135,6 +135,8 @@ def analyze_trace(
             st = ev.get("state", "?")
             if "bytes" in ev:
                 bytes_by_state[st].append(int(ev["bytes"]))
+            if op in ("verify", "discover") and ev.get("error_code"):
+                failures[(st, ev["error_code"])] += 1
             if "branch_count" in ev:
                 branches_by_state[st].append(int(ev["branch_count"]))
             for se in ev.get("next_side_effects") or []:
