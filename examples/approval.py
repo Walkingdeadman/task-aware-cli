@@ -542,6 +542,8 @@ def build_approval_engine(
     def _actions(task: TaskState) -> List[ActionSpec]:
         if task.state == "cancelled" or task.failed or task.done:
             return []
+        if task.write_locked:
+            return [ActionSpec("check_login", "Re-read current identity", _check_login, side_effect="read")]
         acts: List[ActionSpec] = []
         if task.state in ("await_human", "identity_mismatch"):
             acts.append(ActionSpec("check_login", "Read current login session", _check_login, side_effect="read"))
@@ -565,7 +567,8 @@ def build_approval_engine(
         if task.state == "cancelled" or task.failed:
             return False, "TASK_CANCELLED: terminal cancelled state is immutable", {}, "TASK_CANCELLED"
         current = proposal_provider()
-        intent_id = task.pending_action.get("id") if task.pending_action else task.facts.get("intent_id")
+        intent = task.pending_action or task.accepted_action
+        intent_id = intent.get("id") if intent else task.facts.get("intent_id")
         match = ledger.find_matching_effect(
             current,
             account=expected_account,

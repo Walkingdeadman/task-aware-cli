@@ -242,7 +242,8 @@ class ApprovalTests(unittest.TestCase):
         self.assertFalse(ver["gv"])
         self.assertFalse(ver["ok"])
         self.assertEqual(ver["err"], "PRINCIPAL_MISMATCH")
-        self.assertEqual(ver["acts"], [])
+        self.assertEqual(ver["acts"], ["check_login"])
+        self.assertEqual(ver["pin"], orig_intent)
         self.assertEqual(self.store.load("h05").pending_action["id"], orig_intent)
 
         # Replay remains blocked while pending.

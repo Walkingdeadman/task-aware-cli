@@ -158,6 +158,12 @@ class TaskState:
     pending_action: Optional[Dict[str, Any]] = None
     request_hash: Optional[str] = None  # Original input, before handlers change scenario.
 
+    accepted_action: Optional[Dict[str, Any]] = None
+
+    @property
+    def write_locked(self) -> bool:
+        return self.pending_action is not None or self.accepted_action is not None
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "task_id": self.task_id,
@@ -179,6 +185,7 @@ class TaskState:
             "verified_at_step": self.verified_at_step,
             "reverify_failed": self.reverify_failed,
             "pending_action": self.pending_action,
+            "accepted_action": self.accepted_action,
             "request_hash": self.request_hash,
         }
 
@@ -204,6 +211,7 @@ class TaskState:
             verified_at_step=data.get("verified_at_step"),
             reverify_failed=bool(data.get("reverify_failed", False)),
             pending_action=data.get("pending_action"),
+            accepted_action=data.get("accepted_action"),
             request_hash=data.get("request_hash"),
         )
 
@@ -247,6 +255,8 @@ class TaskStore:
             not _is_valid_state_name(data.get("state"))
             or not isinstance(data.get("goal"), str)
             or (data.get("pending_action") is not None and not isinstance(data.get("pending_action"), dict))
+            or (data.get("accepted_action") is not None and
+                (not isinstance(data["accepted_action"], dict) or data.get("pending_action") is not None))
         ):
             raise ValueError(f"corrupt snapshot for {task_id!r}: {path.name}")
         return data
@@ -396,8 +406,7 @@ class TaskEngine:
         return [{"id": s.id, "description": s.desc} for s in specs]
 
     def _inspect_specs(self, task: TaskState) -> Tuple[List[ActionSpec], Optional[Tuple[str, str]]]:
-        if task.done or task.failed or task.pending_action is not None:
-            # When terminal or write outcome is unknown, do NOT expose actions.
+        if task.done or task.failed:
             return [], None
         if not _is_valid_state_name(task.state):
             return [], ("INVALID_STATE", f"invalid state name {task.state!r}")
@@ -411,14 +420,22 @@ class TaskEngine:
             if s.id in seen:
                 return [], ("AMBIGUOUS_ACTION_ID", f"duplicate action id '{s.id}' in '{task.state}'")
             seen.add(s.id)
-        if task.reverify_failed:
-            # re-verification failure invalidates `ok` without re-opening writes!
+        if task.reverify_failed or task.write_locked:
             return [s for s in specs if s.side_effect == "read"], None
         return specs, None
 
     def _available_specs(self, task: TaskState) -> List[ActionSpec]:
         specs, _ = self._inspect_specs(task)
         return specs
+
+    def _intent_fields(self, task: TaskState) -> Dict[str, Any]:
+        pending = task.pending_action is not None
+        intent = task.pending_action if pending else task.accepted_action
+        if intent is None:
+            return {}
+        if self.compact_output:
+            return {"pending" if pending else "accepted": intent.get("action"), "pin": intent.get("id")}
+        return {"pending_action" if pending else "accepted_action": intent}
 
     def _view(
         self,
@@ -444,8 +461,7 @@ class TaskEngine:
                 out["facts"] = view_facts
             if task.obs:
                 out["obs"] = task.obs
-            if task.pending_action is not None:
-                out["pending"] = task.pending_action.get("action")
+            out.update(self._intent_fields(task))
             if auto_steps:
                 out["auto"] = auto_steps
             if extra:
@@ -474,8 +490,7 @@ class TaskEngine:
             "obs": task.obs,
             "available_actions": self._format_actions(specs),
         }
-        if task.pending_action is not None:
-            out["pending_action"] = task.pending_action
+        out.update(self._intent_fields(task))
         if auto_steps:
             out["auto_executed"] = auto_steps
         if extra:
@@ -1026,6 +1041,7 @@ class TaskEngine:
             "task_id": task.task_id, "state": task.state, "actions": entries
         }
         view.update(self._delivery_flags(task))
+        view.update(self._intent_fields(task))
         if spec_err is not None:
             view.update(self._err_extra(spec_err[0], spec_err[1]))
         elif task.pending_action is not None:
@@ -1065,22 +1081,6 @@ class TaskEngine:
                 "state": task.state,
                 "action": action_id,
                 "error_code": "TASK_ALREADY_TERMINAL",
-                "bytes": utf8_bytes(view),
-            })
-            return view
-
-        # refuse to replay an action while a prior write outcome is unknown.
-        if task.pending_action is not None:
-            view = self._view(task, extra=self._err_extra(
-                "PENDING_OUTCOME_UNKNOWN",
-                f"prior '{task.pending_action.get('action')}' outcome unknown; reconcile or verify first",
-            ))
-            self.store.log_trace({
-                "op": "reject",
-                "task_id": task_id,
-                "state": task.state,
-                "action": action_id,
-                "error_code": "PENDING_OUTCOME_UNKNOWN",
                 "bytes": utf8_bytes(view),
             })
             return view
@@ -1149,6 +1149,9 @@ class TaskEngine:
         if spec is None or not isinstance(call_params.get("dry_run", False), bool):
             if spec is None:
                 err_code = "REVERIFY_WRITE_BLOCKED" if task.reverify_failed else "INVALID_ACTION_FOR_STATE"
+                if task.write_locked:
+                    err_code = ("PENDING_OUTCOME_UNKNOWN" if task.pending_action is not None
+                                else "ACCEPTED_UNVERIFIED")
                 extra = self._err_extra(err_code, f"invalid '{action_id}' in '{task.state}'")
             else:
                 err_code = "INVALID_DRY_RUN"
@@ -1166,6 +1169,25 @@ class TaskEngine:
             return view
 
         requested_dry = call_params.get("dry_run") is True
+
+        if task.write_locked:
+            # Diagnostics cannot commit a transition, release a write, or auto-chain.
+            assert spec.side_effect == "read"
+            probe = spec.preview if requested_dry and spec.preview else spec.handler
+            result = probe(copy.deepcopy(task), call_params)
+            extra = {}
+            if requested_dry or result.dry_run:
+                extra["dry" if self.compact_output else "dry_run"] = True
+                extra.update(self._delivery_flags(task, rejected=True))
+            elif not (result.error_code or result.failed or result.outcome_unknown):
+                task.facts.update(result.facts)
+                self.store.save(task)
+            if result.error_code:
+                extra.update(self._err_extra(result.error_code, result.summary))
+            view = self._view(task, extra=extra)
+            self.store.log_trace({"op": "resp", "task_id": task_id, "state": task.state,
+                                  "diagnostic": spec.id, "bytes": utf8_bytes(view)})
+            return view
 
         # NEVER call a write/destructive execution handler on dry_run!
         if requested_dry:
@@ -1342,6 +1364,7 @@ class TaskEngine:
             task.done = True
             task.failed = False
             task.reverify_failed = False
+            task.accepted_action = None
             if task.pending_action is not None:
                 # The end state is proven, but there was no acknowledgement for this write.
                 task.last_effect_delivered = False
@@ -1384,6 +1407,17 @@ class TaskEngine:
         """Clear a pending write lock only with matching intent ID and explicit not-accepted evidence."""
         if not isinstance(not_accepted, bool):
             raise TypeError("not_accepted must be a boolean")
+        return self._resolve_pending(task_id, intent_id, False, evidence if not_accepted else "")
+
+    def resolve_pending(self, task_id: str, intent_id: str, *, delivered: bool,
+                        evidence: str) -> Dict[str, Any]:
+        """Record a trusted downstream decision. Delivery alone never proves the goal."""
+        if not isinstance(delivered, bool):
+            raise TypeError("delivered must be a boolean")
+        return self._resolve_pending(task_id, intent_id, delivered, evidence)
+
+    def _resolve_pending(self, task_id: str, intent_id: str, delivered: bool,
+                         evidence: str) -> Dict[str, Any]:
         task = self.store.load(task_id)
         pending = task.pending_action
         if pending is None:
@@ -1413,10 +1447,10 @@ class TaskEngine:
                 "bytes": utf8_bytes(view),
             })
             return view
-        if not not_accepted or not isinstance(evidence, str) or not evidence.strip():
+        if not isinstance(evidence, str) or not evidence.strip():
             view = self._view(task, extra=self._err_extra(
                 "INSUFFICIENT_EVIDENCE",
-                "authoritative not_accepted evidence is required to unlock pending write",
+                "authoritative downstream evidence is required",
             ))
             self.store.log_trace({
                 "op": "reject",
@@ -1429,8 +1463,10 @@ class TaskEngine:
             return view
 
         cleared_action = pending.get("action")
+        outcome = "accepted_unverified" if delivered else "not_accepted"
         task.pending_action = None
-        task.last_effect_delivered = False
+        task.accepted_action = {**pending, "outcome": outcome} if delivered else None
+        task.last_effect_delivered = delivered
         task.goal_verified = False
         task.done = False
         task.last_error_code = None
@@ -1443,25 +1479,26 @@ class TaskEngine:
             "auto": False,
             "side_effect": pending.get("side_effect"),
             "dry_run": False,
-            "effect_delivered": False,
+            "effect_delivered": delivered,
             "goal_verified": False,
             "failed": False,
             "progressed": False,
-            "reconciled": "not_accepted",
+            "reconciled": outcome,
+            "outcome": outcome,
             "intent_id": intent_id,
             "summary": evidence.strip(),
         })
         if self.history_limit is not None:
             del task.history[:-self.history_limit]
         self.store.save(task)
-        view = self._view(task, extra={"msg": "pending intent cleared: downstream not accepted"})
+        view = self._view(task, extra={"outcome": outcome})
         self.store.log_trace({
             "op": "reconcile_pending",
             "task_id": task_id,
             "state": task.state,
             "action": cleared_action,
             "intent_id": intent_id,
-            "outcome": "not_accepted",
+            "outcome": outcome,
             "bytes": utf8_bytes(view),
         })
         return view

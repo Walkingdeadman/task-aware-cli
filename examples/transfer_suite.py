@@ -193,7 +193,7 @@ def run_x02_email_retry() -> Dict[str, Any]:
                 return TransitionResult("compose", effect_delivered=False, error_code="MAIL_REJECTED")
 
             def verify_send(task: TaskState) -> Tuple[bool, str, Dict[str, Any]]:
-                pending = task.pending_action
+                pending = task.pending_action or task.accepted_action
                 if not pending:
                     return False, "NO_PENDING_OPERATION: nothing to reconcile", {}
                 op_id = pending["id"]
