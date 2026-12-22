@@ -57,9 +57,12 @@ class Player:
 
 def build_engine(store, player):
     def entry(obs):
-        matches = set(obs.get("controls", ())).intersection(ENTRIES.values())
-        if obs.get("page") == "home" and len(matches) == 1:
-            return next(iter(matches))
+        if obs.get("page") != "home":
+            return None
+        entry_values = set(ENTRIES.values())
+        matches = [control for control in obs.get("controls", ()) if control in entry_values]
+        if len(matches) == 1:
+            return matches[0]
         return None
 
     def tap(t, key, new_state):
