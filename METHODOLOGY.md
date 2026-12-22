@@ -70,9 +70,11 @@ Promote（合入下一版）
    - `write` + `idempotent=True`（幂等低风险写入）：经测试确认安全后再开启；
    - `write` + `idempotent=False`（如 GUI 点击“提交/发送”）及 `destructive`（删文件、停进程、**无通用安全回滚原语的 `rollback`**）：**引擎层硬拦截，绝不自动执行**；`_run_auto_chain()` 遇到 `dry_run`、`error_code`、`failed` 或同态自环（`new_state == prev`）立即停止。
 3. **超时责任归属**：`TaskEngine` 本身不内置线程/信号级强杀超时，**所有外部阻塞 I/O（网络、子进程、UI 探测、锁等待）必须由 handler 或外层调用方强制加超时**，并将超时映射为显式 `error_code`（必要时置 `failed=True`）交回状态机。
-4. **视觉/多模态 Token 边界与可调字节阈值**：
-   - 本仓库的 `utf8_bytes` / `approx_tokens` 统计**仅覆盖 JSON 控制面与文本元数据**。在 GUI/截图工作流中，图片/视觉 Token 远高于 JSON，需另行控制截图分辨率、裁剪与按需采集。
-   - `bytes_threshold`（默认 `260` UTF-8 bytes）只是**可调参考值**，而非硬上限；携带必要诊断 `facts` 的精简响应在 `290–300 B` 完全合理。
+4. **视觉/多模态 Token 边界、证据新鲜度与可调字节阈值**：
+   - **短期观测 vs 长期事实**：跨窗口/跨帧的瞬时视觉观测应使用 `discover(task_id, replace_obs=True)` 写入 `task.obs`（整体替换，避免旧窗口的按钮/价格残留到新窗口），并附窗口代次/帧序号/质量；`task.facts` 仅存耐久配置事实。换窗、遮挡、过期或迟到帧时，禁止凭旧观测开放写动作。
+   - **指标边界**：本仓库的 `utf8_bytes` / `approx_tokens` **仅覆盖 JSON 控制面与文本元数据**；多模态截图/视觉用量请另行统计（图片数、裁剪像素量、真实视觉 Token）。
+   - `bytes_threshold`（默认 `260` UTF-8 bytes）只是**可调参考值**，而非硬上限。
+5. **单执行者边界与回归配对**：最小框架假定单执行者（多调用方请在 Store 适配层加 CAS/版本锁与认领）。基准回归门禁同时检查**精确交叉相乘的 `verify_rate_regression`**（避免四舍五入吞掉 `5000→4999` 类小幅回退）以及按稳定 fixture ID 配对的 `lost / gained / missing`。
 
 ---
 

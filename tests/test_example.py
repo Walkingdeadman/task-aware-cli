@@ -47,45 +47,65 @@ class DeployGuardTests(unittest.TestCase):
         self.assertFalse(res.goal_verified)
         self.assertFalse(res.failed)
 
-        # 2) Handler returning dry_run=True does NOT advance state or attempts
-        with tempfile.TemporaryDirectory() as tmp:
-            store = TaskStore(tmp)
-            engine = build_engine(store, auto_advance=False)
-            r = engine.create("deploy", scenario=get_scenario("clean_deploy"))
-            tid = r["id"]
-            engine.act(tid, "preflight")
-            before = store.load(tid)
-            r = engine.act(tid, "deploy", params={"dry_run": True})
-            after = store.load(tid)
-            self.assertFalse(r["ed"])
-            self.assertFalse(r["gv"])
-            self.assertTrue(r["dry"])
-            self.assertFalse(r["ok"])
-            self.assertEqual(after.state, before.state)
-            self.assertEqual(after.attempts, before.attempts)
-
-        # 3) Engine blocks dry_run=True even if handler FORGETS to pass dry_run=True!
+        # 2) Write action WITHOUT preview callback MUST NOT invoke handler on dry_run (Issue #6)
+        calls = []
         with tempfile.TemporaryDirectory() as tmp:
             store = TaskStore(tmp)
             engine = TaskEngine(
                 store=store,
                 initial_state="ready",
                 actions_for_state=lambda t: [
-                    ActionSpec("click", "submit", lambda s, p: TransitionResult("done", effect_delivered=True, goal_verified=True),
+                    ActionSpec("apply", "submit", lambda s, p: (calls.append("hit"), TransitionResult("done", goal_verified=True))[1],
                                side_effect="write", idempotent=False)
                 ],
                 verifier=lambda t: (t.done, "ok", {}),
                 auto_advance=False,
             )
             r = engine.create("test")
-            out = engine.act(r["id"], "click", params={"dry_run": True})
+            out = engine.act(r["id"], "apply", params={"dry_run": True})
+            self.assertEqual(len(calls), 0)
             self.assertFalse(out["ed"])
             self.assertFalse(out["gv"])
             self.assertTrue(out["dry"])
-            self.assertFalse(out["ok"])
+            self.assertEqual(out["err"], "DRY_RUN_UNSUPPORTED")
             loaded = store.load(r["id"])
             self.assertEqual(loaded.state, "ready")
             self.assertEqual(loaded.attempts, 0)
+
+        # 3) Destructive action without preview MUST NOT invoke handler either
+        d_calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = TaskEngine(
+                store=TaskStore(tmp),
+                initial_state="ready",
+                actions_for_state=lambda t: [
+                    ActionSpec("drop", "delete", lambda s, p: (d_calls.append("hit"), TransitionResult("gone", goal_verified=True))[1],
+                               side_effect="destructive")
+                ],
+                verifier=lambda t: (t.done, "ok", {}),
+                auto_advance=False,
+            )
+            r = engine.create("test")
+            out = engine.act(r["id"], "drop", params={"dry_run": True})
+            self.assertEqual(len(d_calls), 0)
+            self.assertEqual(out["err"], "DRY_RUN_UNSUPPORTED")
+
+        # 4) Auto dry_run callback mutating task.facts must NOT leak into persisted task (Issue #6)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(tmp)
+            def leaky_preview(t, p):
+                t.facts["leaked"] = True
+                return TransitionResult("ready", dry_run=True, summary="preview")
+            engine = TaskEngine(
+                store=store,
+                initial_state="ready",
+                actions_for_state=lambda t: [ActionSpec("p", "probe", leaky_preview, safe_auto=True, side_effect="read")],
+                verifier=lambda t: (False, "no", {}),
+                auto_advance=True,
+            )
+            r = engine.create("leak check", task_id="T-LEAK")
+            self.assertNotIn("leaked", store.load("T-LEAK").facts)
+            self.assertTrue(r["dry"])
 
     def test_auto_chain_stops_on_dry_run_error_self_loop_and_non_idempotent_write(self):
         # dry_run self-loop must execute ONCE, not max_auto_steps times
@@ -258,6 +278,133 @@ class DeployGuardTests(unittest.TestCase):
         self.assertAlmostEqual(imp["verify_rate_delta"], -0.2)
         self.assertTrue(imp["false_positive_regression"])
         self.assertEqual(imp["false_positive_delta"], 1)
+
+    def test_compare_stages_exact_precision_no_rounding_loss(self):
+        # Issue #4: 5000 -> 4999 (100% -> 99.98%) must flag regression!
+        base = RunReport("base", 5000, 5000, 5000, 5000, 5000, 0, 100, 30, 1)
+        cand = RunReport("cand", 5000, 4999, 4999, 5000, 5000, 0, 100, 30, 1)
+        imp = compare_stages([base, cand])["improvement_vs_baseline"]
+        self.assertTrue(imp["verify_rate_regression"])
+        self.assertLess(imp["verify_rate_delta"], 0)
+        # Empty sample safety
+        empty = RunReport("empty", 0, 0, 0, 0, 0, 0, 0, 0, 1)
+        self.assertFalse(compare_stages([empty, cand])["improvement_vs_baseline"]["verify_rate_regression"])
+
+    def test_write_then_probe_crash_does_not_reexpose_write(self):
+        # Issue #3: commit explicit write before running follow-up auto probe
+        writes = []
+        def actions(t):
+            if t.state == "ready":
+                return [ActionSpec("apply", "write", lambda s, p: (writes.append(1), TransitionResult("probing", effect_delivered=True, goal_verified=False))[1],
+                                   safe_auto=False, side_effect="write")]
+            if t.state == "probing":
+                def boom(s, p):
+                    raise RuntimeError("transient probe failure")
+                return [ActionSpec("probe", "probe", boom, safe_auto=True, side_effect="read")]
+            return []
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(tmp)
+            e = TaskEngine(store, "ready", actions, lambda t: (False, "", {}), auto_advance=True)
+            e.create("tx", task_id="T-TX")
+            with self.assertRaises(RuntimeError):
+                e.act("T-TX", "apply")
+            resumed = TaskEngine(store, "ready", actions, lambda t: (False, "", {}), auto_advance=True).resume("T-TX")
+            self.assertEqual(resumed["st"], "probing")
+            self.assertEqual(len(writes), 1)
+            self.assertNotIn("apply", resumed["acts"])
+
+    def test_verify_persists_gv_and_duplicate_create_replays(self):
+        # Issue #5: cold-start status/resume agree with verify(), duplicate create does not reset
+        calls = []
+        def actions(t):
+            return [ActionSpec("w", "", lambda s, p: (calls.append(1), TransitionResult("pending", effect_delivered=True, goal_verified=False))[1])] if t.state == "ready" else []
+        with tempfile.TemporaryDirectory() as tmp:
+            def mk():
+                return TaskEngine(TaskStore(tmp), "ready", actions, lambda t: (t.state == "pending", "ok", {}))
+            e = mk()
+            e.create("fixture", task_id="T5")
+            e.act("T5", "w")
+            v = e.verify("T5")
+            self.assertTrue(v["gv"])
+            cold = mk()
+            self.assertTrue(cold.status("T5")["gv"])
+            self.assertTrue(cold.resume("T5")["gv"])
+            replay = cold.create("fixture", task_id="T5")
+            self.assertTrue(replay["replayed"])
+            self.assertTrue(replay["ok"])
+            self.assertEqual(replay["acts"], [])
+            self.assertEqual(len(calls), 1)
+
+    def test_explicit_rejected_ed_false_not_overwritten_by_auto_probe(self):
+        # Issue #7: explicit ed=False and err preserved even if auto read probe would follow
+        def actions(t):
+            if t.state == "ready":
+                return [ActionSpec("req", "write", lambda s, p: TransitionResult("probe", effect_delivered=False, goal_verified=False, error_code="REJECTED"), side_effect="write")]
+            if t.state == "probe":
+                return [ActionSpec("p", "read", lambda s, p: TransitionResult("waiting", effect_delivered=True, goal_verified=False), safe_auto=True, side_effect="read")]
+            return []
+        with tempfile.TemporaryDirectory() as tmp:
+            e = TaskEngine(TaskStore(tmp), "ready", actions, lambda t: (False, "", {}), auto_advance=True)
+            e.create("t", task_id="T7")
+            out = e.act("T7", "req")
+            self.assertFalse(out["ed"])
+            self.assertEqual(out["err"], "REJECTED")
+            self.assertEqual(out.get("auto", []), [])
+
+        # Even without error_code, explicit ed=False must not be masked by auto probe
+        def actions_no_err(t):
+            if t.state == "ready":
+                return [ActionSpec("req", "write", lambda s, p: TransitionResult("probe", effect_delivered=False, goal_verified=False), side_effect="write")]
+            if t.state == "probe":
+                return [ActionSpec("p", "read", lambda s, p: TransitionResult("waiting", effect_delivered=True, goal_verified=False), safe_auto=True, side_effect="read")]
+            return []
+        with tempfile.TemporaryDirectory() as tmp:
+            e = TaskEngine(TaskStore(tmp), "ready", actions_no_err, lambda t: (False, "", {}), auto_advance=True)
+            e.create("t", task_id="T7B")
+            out = e.act("T7B", "req")
+            self.assertFalse(out["ed"])
+
+    def test_discover_replace_obs_prevents_stale_window_fields(self):
+        # Issue #8: replace_obs=True clears previous frame fields on window switch
+        frames = [
+            {"surface": "A", "frame": 10, "enabled": True, "price": 2},
+            {"surface": "B", "frame": 11, "quality": "occluded"},
+        ]
+        idx = {"i": 0}
+        def disc(t):
+            f = frames[idx["i"]]
+            idx["i"] = min(idx["i"] + 1, len(frames) - 1)
+            return f
+        with tempfile.TemporaryDirectory() as tmp:
+            e = TaskEngine(TaskStore(tmp), "scan", lambda t: [], lambda t: (False, "", {}), discoverer=disc, auto_advance=False)
+            e.create("ui", task_id="T8")
+            d1 = e.discover("T8", replace_obs=True)
+            self.assertEqual(d1["obs"]["surface"], "A")
+            self.assertTrue(d1["obs"]["enabled"])
+            d2 = e.discover("T8", replace_obs=True)
+            self.assertEqual(d2["obs"]["surface"], "B")
+            self.assertNotIn("enabled", d2["obs"])
+            self.assertNotIn("price", d2["obs"])
+
+    def test_terminal_act_retries_logged_with_utf8_bytes(self):
+        # Issue #9: terminal retries emit TASK_ALREADY_TERMINAL with exact UTF-8 bytes
+        for fail in (False, True):
+            calls = []
+            def post(t, p):
+                calls.append(1)
+                return TransitionResult("end", goal_verified=not fail, failed=fail)
+            with tempfile.TemporaryDirectory() as tmp:
+                store = TaskStore(tmp)
+                e = TaskEngine(store, "ready", lambda t: [ActionSpec("post", "", post)], lambda t: (False, "", {}))
+                views = [e.create("t", task_id="T-中文"), e.act("T-中文", "post")]
+                for _ in range(3):
+                    r = e.act("T-中文", "post")
+                    self.assertEqual(r["err"], "TASK_ALREADY_TERMINAL")
+                    views.append(r)
+                self.assertEqual(len(calls), 1)
+                logged_bytes = sum(ev.get("bytes", 0) for ev in store.read_trace())
+                actual_bytes = sum(utf8_bytes(v) for v in views)
+                self.assertEqual(logged_bytes, actual_bytes)
 
     def test_all_scenarios_verify_and_meet_token_budget_gate(self):
         r_base = run_stateless_baseline()

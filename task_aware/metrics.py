@@ -221,7 +221,15 @@ def compare_stages(reports: List[RunReport]) -> Dict[str, Any]:
         return {}
     base = reports[0]
     candidate = reports[-1]
-    verify_delta = round(candidate.verify_rate - base.verify_rate, 3)
+    # Exact cross-multiplied comparison avoids rounding away small regressions (e.g. 5000 -> 4999).
+    if base.scenarios > 0 and candidate.scenarios > 0:
+        verify_regressed = candidate.verified * base.scenarios < base.verified * candidate.scenarios
+        verify_delta: float | None = round(
+            (candidate.verified / candidate.scenarios) - (base.verified / base.scenarios), 6
+        )
+    else:
+        verify_regressed = False
+        verify_delta = None
     fp_delta = candidate.false_positives - base.false_positives
     return {
         "stages": [
@@ -251,7 +259,7 @@ def compare_stages(reports: List[RunReport]) -> Dict[str, Any]:
             "median_search_space_ratio": round(base.median_search_space / max(1.0, candidate.median_search_space), 1),
             "mean_search_space_ratio": round(base.search_space / max(1.0, candidate.search_space), 1),
             "verify_rate_delta": verify_delta,
-            "verify_rate_regression": verify_delta < 0,
+            "verify_rate_regression": verify_regressed,
             "false_positive_delta": fp_delta,
             "false_positive_regression": fp_delta > 0,
         },

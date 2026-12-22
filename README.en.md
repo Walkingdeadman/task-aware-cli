@@ -29,9 +29,9 @@ python3 examples/deploy_guard/benchmark.py
 | Stage | Success | Verified | Turns (Avg) | Auto Steps | UTF-8 Bytes | Approx Tokens | Avg Candidates | Path Space (Med / Mean) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | Stateless CLI | 100% | 100% | 29 (5.8) | 0 | 5,642 | 1,485 | 12.00 | 2,985,984 / 14,983,834 |
-| Task-Aware CLI (compact + `ed`/`gv`) | 100% | 100% | **8 (1.6)** | **12** | **1,672** | **439** | **1.33** | **1.00 / 1.20** |
+| Task-Aware CLI (compact + `ed`/`gv`) | 100% | 100% | **8 (1.6)** | **12** | **1,674** | **440** | **1.33** | **1.00 / 1.20** |
 
-- Output tokens: **−70.4%** (`1,485 → 439`); UTF-8 bytes: **−70.4%** (`5,642 → 1,672`)
+- Output tokens: **−70.4%** (`1,485 → 440`); UTF-8 bytes: **−70.3%** (`5,642 → 1,674`)
 - Agent turns: **−72.4%** (`29 → 8`), with 12 safe read-only/idempotent auto-advanced steps (stops cleanly on `error_code`, `dry_run`, `failed`, or self-loops)
 - Destructive ops (`stop_stale`, `rollback`) stay **manual**
 - `verify_rate_regression: False` (`delta = 0.0`), `false_positive_regression: False` (`delta = 0`)
@@ -43,7 +43,7 @@ python3 examples/deploy_guard/benchmark.py
 ## Quick Start
 
 ```bash
-# Run all 9 unit tests & regression gates
+# Run all 15 unit tests & regression gates
 python3 -m unittest discover -s tests -v
 
 # Try the CLI interactively
