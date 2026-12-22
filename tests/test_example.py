@@ -406,6 +406,141 @@ class DeployGuardTests(unittest.TestCase):
                 actual_bytes = sum(utf8_bytes(v) for v in views)
                 self.assertEqual(logged_bytes, actual_bytes)
 
+    def test_reverify_failure_clears_ok_without_reopening_writes(self):
+        # Issue #10: True -> False -> restart -> True preserves ed, clears ok on fail, never re-runs write
+        writes = []
+        valid = [True]
+        with tempfile.TemporaryDirectory() as tmp:
+            def actions(t):
+                if t.state == "start":
+                    return [ActionSpec("write_once", "w", lambda s, p: (writes.append(1), TransitionResult("observed", goal_verified=True))[1],
+                                       safe_auto=True, side_effect="write", idempotent=True)]
+                return [ActionSpec("recheck", "r", lambda s, p: TransitionResult("observed", goal_verified=valid[0]),
+                                   safe_auto=False, side_effect="read")]
+            def fresh():
+                return TaskEngine(TaskStore(tmp), "start", actions, lambda t: (valid[0], "recheck", {}))
+
+            c = fresh().create("gate", task_id="T10")
+            self.assertTrue(c["ok"])
+            self.assertTrue(c["gv"])
+            self.assertEqual(len(writes), 1)
+
+            valid[0] = False
+            v1 = fresh().verify("T10")
+            self.assertFalse(v1["ok"])
+            self.assertTrue(v1["ed"])
+            self.assertFalse(v1["gv"])
+            self.assertEqual(v1["err"], "REVERIFY_FAILED")
+
+            rs = fresh().resume("T10")
+            self.assertFalse(rs["ok"])
+            self.assertFalse(rs["gv"])
+            self.assertTrue(rs["ed"])
+            self.assertEqual(rs["err"], "REVERIFY_FAILED")
+
+            valid[0] = True
+            v2 = fresh().verify("T10")
+            self.assertTrue(v2["ok"])
+            self.assertTrue(v2["gv"])
+            self.assertEqual(len(writes), 1)
+
+    def test_two_state_no_progress_cycle_stops_and_suppresses_auto_advance_proposal(self):
+        # Issue #11: wait <-> check with no progress stops cleanly; learn emits auto_loop_guard (not auto_advance)
+        with tempfile.TemporaryDirectory() as tmp:
+            def actions(t):
+                nxt = {"wait": "check", "check": "wait"}[t.state]
+                return [ActionSpec("peek", "observe", lambda s, p: TransitionResult(nxt),
+                                   safe_auto=True, side_effect="read")]
+            e = TaskEngine(TaskStore(tmp), "wait", actions, lambda t: (False, "", {}), max_auto_steps=8)
+            for _ in range(2):
+                v = e.create("poll")
+                self.assertLess(len(v["auto"]), 8)
+            learned = e.learn()
+            kinds = {p["kind"] for p in learned["proposals"]}
+            self.assertNotIn("auto_advance", kinds)
+            self.assertIn("auto_loop_guard", kinds)
+
+        # Positive case: pagination cursor updating progress_key completes normally
+        with tempfile.TemporaryDirectory() as tmp:
+            def page_actions(t):
+                if t.state == "done":
+                    return []
+                def step(s, p):
+                    n = s.facts.get("page", 0) + 1
+                    s.facts["page"] = n
+                    if n >= 3:
+                        return TransitionResult("done", goal_verified=True, progress_key=f"p{n}")
+                    return TransitionResult("paging", progress_key=f"p{n}")
+                return [ActionSpec("next_page", "fetch", step, safe_auto=True, side_effect="read")]
+            e = TaskEngine(TaskStore(tmp), "paging", page_actions, lambda t: (t.done, "", {}), max_auto_steps=8)
+            v = e.create("paginate")
+            self.assertTrue(v["ok"])
+            self.assertEqual(len(v["auto"]), 3)
+
+    def test_fact_projector_keeps_responses_bounded_without_losing_disk_facts(self):
+        # Issue #12: view-layer projection keeps responses compact while disk retains all facts
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(tmp)
+            def actions(t):
+                idx = int(t.state.split("-")[1])
+                if idx >= 5:
+                    return []
+                return [ActionSpec("step", "s", lambda s, p, i=idx: TransitionResult(
+                    f"s-{i+1}",
+                    facts={f"snap_{i}": {"resin": 20 + i, "slots": ["101", "202", "301", "403", "702"]}},
+                ))]
+            e = TaskEngine(
+                store, "s-0", actions, lambda t: (False, "", {}), auto_advance=False,
+                fact_projector=lambda t: {"latest_resin": max(v["resin"] for v in t.facts.values())} if t.facts else {},
+            )
+            e.create("proj", task_id="T12")
+            sizes = []
+            for _ in range(5):
+                r = e.act("T12", "step")
+                sizes.append(utf8_bytes(r))
+            # Active steps s-1..s-4 stay strictly constant; final step drops `"step"` from `acts`
+            self.assertEqual(len(set(sizes[:-1])), 1)
+            self.assertLess(sizes[-1], sizes[0])
+            # Disk snapshot still contains all 5 durable fact keys
+            self.assertEqual(len(store.load("T12").facts), 5)
+
+    def test_vision_cost_class_blocks_auto_advance_and_proposal(self):
+        # Issue #13: read-only vision/gated action never auto-advances and learn emits review_decision_gate
+        with tempfile.TemporaryDirectory() as tmp:
+            e = TaskEngine(
+                TaskStore(tmp), "visual_gate",
+                lambda t: [ActionSpec("read_frame", "screenshot", lambda s, p: TransitionResult("after"),
+                                      safe_auto=True, side_effect="read", cost_class="vision", requires_explicit_gate=True)],
+                lambda t: (False, "", {}), auto_advance=True,
+            )
+            v = e.create("v", task_id="T13")
+            self.assertEqual(v["st"], "visual_gate")
+            self.assertEqual(v["acts"], ["read_frame"])
+        events = [
+            {"op": "resp", "state": "visual_gate", "branch_count": 1, "bytes": 120,
+             "next_side_effects": ["read"], "next_cost_classes": ["vision"], "next_explicit_gates": [True]},
+            {"op": "resp", "state": "visual_gate", "branch_count": 1, "bytes": 120,
+             "next_side_effects": ["read"], "next_cost_classes": ["vision"], "next_explicit_gates": [True]},
+        ]
+        res = analyze_trace(events)
+        kinds = [p["kind"] for p in res["proposals"] if p.get("state") == "visual_gate"]
+        self.assertNotIn("auto_advance", kinds)
+        self.assertIn("review_decision_gate", kinds)
+
+    def test_verification_accuracy_accounts_for_legitimate_negatives(self):
+        # Issue #14: safe-stopped negative outcomes (gv=False) count as correct in verification_accuracy
+        base = RunReport("base", 6, 4, 4, 19, 19, 0, 5000, 1200, 4.0, expected_negatives=2, correctly_blocked=2)
+        cand = RunReport("cand", 6, 4, 4, 7, 7, 19, 1500, 400, 1.5, expected_negatives=2, correctly_blocked=2)
+        self.assertAlmostEqual(cand.verification_accuracy, 1.0)
+        imp = compare_stages([base, cand])["improvement_vs_baseline"]
+        self.assertFalse(imp["accuracy_regression"])
+        self.assertEqual(imp["accuracy_delta"], 0.0)
+        # Missing one legitimate negative block triggers accuracy_regression
+        bad = RunReport("bad", 6, 4, 4, 7, 7, 19, 1500, 400, 1.5, expected_negatives=2, correctly_blocked=1, false_positives=1)
+        imp2 = compare_stages([base, bad])["improvement_vs_baseline"]
+        self.assertTrue(imp2["accuracy_regression"])
+        self.assertTrue(imp2["false_positive_regression"])
+
     def test_all_scenarios_verify_and_meet_token_budget_gate(self):
         r_base = run_stateless_baseline()
         r_ta, learn_report = run_task_aware()

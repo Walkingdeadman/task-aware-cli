@@ -66,7 +66,7 @@ Promote（合入下一版）
 
 1. **`dry-run` vs `execute` 边界**：`dry_run=True` 时，框架在 `TransitionResult` **和** `TaskEngine.act()` 双层强制 `ed=False`、`gv=False`、`failed=False`，**即使 handler 忘了透传 `dry_run=True` 也生效**；同时**不推进** `task.state`、**不修改** `facts`、**不递增** `attempts`，只记录 `op="dry_run"` trace 事件。
 2. **只读 vs 幂等写入 vs 非幂等写入 / 破坏性 `safe_auto` 边界**：每个 `ActionSpec` 必须声明 `side_effect`（`read` / `write` / `destructive`）与 `idempotent`（默认 `False`；`read` 自动视为 `True`）。
-   - `read`（只读探测）：适合 `safe_auto=True`；
+   - `read`（只读探测）：无视觉/成本门时适合 `safe_auto=True`；**注意 `read` 只代表无外部副作用，不等于零成本**——视觉截图/关键帧读取应标注 `cost_class="vision"` 或 `requires_explicit_gate=True`，引擎与 `task learn` 会将其保持在显式决策门后（`review_decision_gate`）；
    - `write` + `idempotent=True`（幂等低风险写入）：经测试确认安全后再开启；
    - `write` + `idempotent=False`（如 GUI 点击“提交/发送”）及 `destructive`（删文件、停进程、**无通用安全回滚原语的 `rollback`**）：**引擎层硬拦截，绝不自动执行**；`_run_auto_chain()` 遇到 `dry_run`、`error_code`、`failed` 或同态自环（`new_state == prev`）立即停止。
 3. **超时责任归属**：`TaskEngine` 本身不内置线程/信号级强杀超时，**所有外部阻塞 I/O（网络、子进程、UI 探测、锁等待）必须由 handler 或外层调用方强制加超时**，并将超时映射为显式 `error_code`（必要时置 `failed=True`）交回状态机。
@@ -74,7 +74,8 @@ Promote（合入下一版）
    - **短期观测 vs 长期事实**：跨窗口/跨帧的瞬时视觉观测应使用 `discover(task_id, replace_obs=True)` 写入 `task.obs`（整体替换，避免旧窗口的按钮/价格残留到新窗口），并附窗口代次/帧序号/质量；`task.facts` 仅存耐久配置事实。换窗、遮挡、过期或迟到帧时，禁止凭旧观测开放写动作。
    - **指标边界**：本仓库的 `utf8_bytes` / `approx_tokens` **仅覆盖 JSON 控制面与文本元数据**；多模态截图/视觉用量请另行统计（图片数、裁剪像素量、真实视觉 Token）。
    - `bytes_threshold`（默认 `260` UTF-8 bytes）只是**可调参考值**，而非硬上限。
-5. **单执行者边界与回归配对**：最小框架假定单执行者（多调用方请在 Store 适配层加 CAS/版本锁与认领）。基准回归门禁同时检查**精确交叉相乘的 `verify_rate_regression`**（避免四舍五入吞掉 `5000→4999` 类小幅回退）以及按稳定 fixture ID 配对的 `lost / gained / missing`。
+- **单执行者边界、合法负例与回归配对**：最小框架假定单执行者（多调用方请在 Store 适配层加 CAS/版本锁与认领）。高频自动化中「安全停止且 `gv=False`」属合法负例，请用 `expected_negatives` + `correctly_blocked` 计算 `verification_accuracy`，不要为了刷 100% 把合法失败伪装成 `gv=True`。基准回归门禁同时检查**精确交叉相乘的 `verify_rate_regression` / `accuracy_regression`**（避免四舍五入吞掉 `5000→4999` 类小幅回退）以及按稳定 fixture ID 配对的 `lost / gained / missing`。
+- **长程 `facts` 视图投影**：持久 `task.facts` 与响应视图应分离；长程任务可注入 `fact_projector(task) -> dict`，让磁盘快照完整可恢复、模型每轮响应保持有界（`trace.jsonl` 记录 `facts_bytes`）。
 
 ---
 
