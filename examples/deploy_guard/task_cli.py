@@ -80,17 +80,15 @@ def _act_stop_stale(task: TaskState, _params: Dict[str, Any]) -> TransitionResul
     return TransitionResult(new_state="preflight", summary="stale pid stopped", facts={"port": "free"})
 
 
+def _preview_deploy(task: TaskState, _params: Dict[str, Any]) -> TransitionResult:
+    return TransitionResult(
+        new_state=task.state, dry_run=True,
+        summary=f"would start {task.scenario['target_version']} and probe /health",
+    )
+
+
 def _act_deploy(task: TaskState, params: Dict[str, Any]) -> TransitionResult:
     sc = task.scenario
-    if params.get("dry_run"):
-        # Hard invariant verified in core: dry_run=True never sets goal_verified=True.
-        return TransitionResult(
-            new_state="ready_to_deploy",
-            effect_delivered=False,
-            goal_verified=False,
-            dry_run=True,
-            summary="dry-run only; no service started",
-        )
     pre_migrated = False
     if sc.get("needs_migration") and params.get("pre_migrate", True):
         sc["needs_migration"] = False
@@ -163,7 +161,14 @@ def _act_rollback_and_verify(task: TaskState, _params: Dict[str, Any]) -> Transi
 
 
 def _verifier(task: TaskState) -> Tuple[bool, str, Dict[str, Any]]:
-    healthy, reason = _probe_health(task.scenario)
+    sc = task.scenario
+    healthy, reason = _probe_health(sc)
+    # A reachable process can still be the wrong release. Only accept a fallback
+    # after a confirmed rollback, never an unrelated pre-existing service.
+    rollback = task.state == "rolled_back_verified" and sc.get("rolled_back")
+    expected = sc["prev_version"] if rollback else sc["target_version"]
+    if healthy and sc.get("running_ver") != expected:
+        return False, "VERSION_MISMATCH: unexpected release", {"running": sc["running_ver"], "health": "200"}
     return healthy, f"health={reason}", {"health": "200" if healthy else reason}
 
 
@@ -192,7 +197,8 @@ def build_engine(store: TaskStore, auto_advance: bool = True) -> TaskEngine:
                 ActionSpec("abort", "Abort without stopping PID", lambda t, p: TransitionResult("aborted", summary="aborted", failed=True), side_effect="read"),
             ]
         if st == "ready_to_deploy":
-            return [ActionSpec("deploy", "Start version & probe /health", _act_deploy, safe_auto=True, side_effect="write", idempotent=True)]
+            return [ActionSpec("deploy", "Start version & probe /health", _act_deploy, safe_auto=True,
+                               side_effect="write", idempotent=True, preview=_preview_deploy)]
         if st == "unhealthy_schema":
             return [
                 ActionSpec("migrate", "Migrate & re-probe", _act_migrate_and_reprobe, safe_auto=False, side_effect="write", idempotent=True),
@@ -231,6 +237,8 @@ def main(argv: List[str] | None = None) -> int:
     for name in ("status", "actions", "verify", "resume", "discover"):
         sp = sub.add_parser(name)
         sp.add_argument("task_id")
+        if name == "actions":
+            sp.add_argument("--describe", action="store_true", help="Include risk, cost and preview support")
 
     a = sub.add_parser("act")
     a.add_argument("task_id")
@@ -250,7 +258,7 @@ def main(argv: List[str] | None = None) -> int:
     elif args.cmd == "status":
         out = engine.status(args.task_id)
     elif args.cmd == "actions":
-        out = engine.actions(args.task_id)
+        out = engine.actions(args.task_id, describe=args.describe)
     elif args.cmd == "act":
         out = engine.act(args.task_id, args.action_id, params={"dry_run": args.dry_run} if args.dry_run else None)
     elif args.cmd == "verify":

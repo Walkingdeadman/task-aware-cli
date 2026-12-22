@@ -47,6 +47,8 @@
 
 ## 四、双层状态机：跨版本 UI 适配与“一次探索、多次复用”
 
+运行 `python3 -m examples.player` 查看[离线实现](../examples/player.py)。三种入口共用 `open_player` 和 `next_track`。未知布局、歧义和窗口失效必须零点击。切歌丢回执时冷启动读取快照，核实曲目，禁止重放。点击无效时必须保持 `gv=false`。这组模拟用例可验证控制器与适配器的配合，真实设备上的识别质量和模型效果仍需单独测量。
+
 同一个 App 在不同用户手机上往往版本不同、布局不同。通用大模型每次遇到陌生界面都要重新推理，耗时且费 Token。更稳妥的做法是把**实时推理问题转化为可提前探索、编译、缓存和复用的工程问题**，将状态机拆成两层：
 
 ```text
@@ -75,8 +77,8 @@
 
 1. **防止重复副作用（Write-ahead Intent）**
    - 对 `write` / `destructive` 动作，引擎在调用 `handler` **之前**先持久化 `pending_action`（`outcome="in_flight_unknown"`）。
-   - `handler` 返回后**先提交新状态到存储**，再运行后续自动探测链；进程中断或探测抛错后，`resume()` 不会再重新暴露同一笔写动作，并返回 `PENDING_OUTCOME_UNKNOWN`。
-   - 重复 `create(task_id=...)` 幂等返回现有任务（`replayed=true`）；终态后的重试返回 `TASK_ALREADY_TERMINAL` 并记入 trace，不重复调用 `handler`。
+   - 显式和自动写入共用同一入口。若写入尚未提交结果就中断，`resume()` 会返回 `PENDING_OUTCOME_UNKNOWN`，不给出可重放动作。若写入结果已保存，后续探测才失败，恢复时从已提交的状态继续。
+   - 原始目标和场景相同的重复 `create(task_id=...)` 返回现有任务（`replayed=true`）。输入改变会返回 `TASK_ID_CONFLICT`。终态后的重试返回 `TASK_ALREADY_TERMINAL` 并记入 trace，不重复调用处理器。
    - 说明：单文件原子写能防半份 JSON，但多进程/多调用者场景仍需在 Store 适配层自行增加 CAS 锁与认领机制；外部写入是否真正落地，恢复时需结合下游状态核验。
 
 2. **独立预演与证据新鲜度隔离**

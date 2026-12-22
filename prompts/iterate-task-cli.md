@@ -1,29 +1,32 @@
-# 给 AI 的 Task-Aware CLI 迭代 SOP 模板
+# 交给 Coding Agent 的最小任务说明
 
-将下面这段提示词直接发给你的 Coding Agent，即可围绕任意目标 CLI 启动一轮可度量的优化：
+把下文中的尖括号替换成你的任务。先读这一页，遇到具体问题再查链接。
 
----
+```text
+请优化 <任务、命令或项目路径>，目标是 <用户能观察到的结果>。
 
-```markdown
-请围绕 `<目标 CLI 路径>` 执行一轮 Task-Aware CLI 迭代优化。遵守以下约束：
-
-1. **设计紧凑状态契约**：
-   - 使用短键名与短动作 ID，避免每步重复输出长字段与操作说明；必要时用 `fact_projector` 投影当前决策所需的最小事实。
-   - 紧凑响应仍必须保留 `ed`（`effect_delivered`）与 `gv`（`goal_verified`），统一错误键名（紧凑模式用 `err`，非紧凑模式用 `error_code`）。
-   - `dry-run` 跳过真实后置校验时，严禁置 `gv=true` 或标记任务完成。
-
-2. **先测基线，统一口径**：
-   - 在 `<目标目录>` 选取 3–6 个代表性场景（至少含正常路径 + 假成功路径 + 副作用/失败路径）。
-   - 使用离线 fixture/mock 保证可复现、零副作用、不碰真实凭据或线上数据。
-   - **统一用 UTF-8 bytes**（不要用 `len(str)`），同时汇报 `verify_rate`、`avg_turns`、`avg_candidates_per_turn` 与实测路径分支乘积；若含截图/视觉输入，明确标注 JSON 统计仅覆盖控制面 Token。
-
-3. **严格区分 `side_effect` 再开 `auto_advance`**：
-   - 为每个动作标注 `read` / `write` / `destructive`。
-   - 只有 `read`（只读探测）或已验证幂等低风险的 `write` 才可设 `safe_auto=True`。
-   - 破坏性操作及缺少通用安全回滚原语的 `rollback` 必须保持手动显式决策。
-
-4. **分析 Trace → 先补反例 → 过门禁再合入（Propose → Test → Promote）**：
-   - 运行 `<cli> learn --min-errors 2 --bytes-threshold 260`（阈值按诊断 `facts` 复杂度调整，非硬上限）。
-   - 把新发现的故障固化为离线回归测试；所有外部阻塞等待必须带超时。
-   - 只有当 `verify_rate_regression == False` 且 Tokens / 轮数明显改善时才提交修改。
+1. 列出什么算成功、如何从外部验证、哪些条件必须停下。盘点需要授权的副作用、
+   可能过期的证据、重复执行的后果，以及是否需要跨进程恢复。
+2. 先写离线样例，至少覆盖正常、假成功、应停和中断。为每例设置稳定 ID。
+   对比原流程和合并探测的一次汇总。一次汇总能满足要求就交付它。
+3. 若需要状态机，只向模型展示当前事实和合法动作。ed 表示确认下发，gv 表示目标已验证。
+   不确定写入结果时记录 pending 并停止，恢复后先核实下游。只自动执行已授权、低风险、
+   单分支、可幂等的步骤。所有阻塞调用带超时，预演隔离，破坏性操作显式决策。
+4. 用相同样例比较外部调用、返回字节、验证准确率、误放行、重复写和恢复结果。
+   分开测输出裁剪与自动推进，按 ID 查找退化和遗漏。真实模型才报告实测 Token 与耗时。
+5. 交付最小可运行实现、测试命令、前后数据和已知边界。不能用短输出换来错误成功。
+   遇到框架问题先给出去除私有数据的最小复现与 Issue 草稿。
 ```
+
+## 按需要选入口
+
+| 要解决的问题 | 最短路径 |
+|---|---|
+| 把已有业务接成命令 | 从 [build_engine](../examples/deploy_guard/task_cli.py) 复用动作、验证和 CLI 结构 |
+| 适配多种界面 | 运行 `python3 -m examples.player`，阅读[界面识别、写前复查与丢回执恢复](../examples/player.py) |
+| 审核一次动作的风险 | 使用 `engine.actions(task_id, describe=True)`，日常只传短 ID |
+| 比较前后收益 | 运行 `python3 examples/deploy_guard/benchmark.py --json`，查看 `fixture_comparison` 与 `false_positives` |
+| 长任务快照过大 | 运行 `python3 -m examples.snapshot_budget`，核对是否能限制历史 |
+| 深入了解约束 | [方法论](../METHODOLOGY.md) 与[端侧评测协议](../docs/EDGE_AGENTS.md) |
+
+复用经验时先把新故障变成离线反例，再看 `learn` 的提案。确认没有丢失已有用例、误放行或重复副作用后再推广。一次性开发和后续维护的成本也要计入收益。

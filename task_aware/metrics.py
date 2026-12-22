@@ -43,6 +43,8 @@ class RunReport:
     expected_negatives: int = 0
     correctly_blocked: int = 0
     notes: List[str] = field(default_factory=list)
+    # Stable fixture ID -> independently checked correct outcome (including safe stops).
+    fixture_results: Dict[str, bool] = field(default_factory=dict)
 
     @property
     def success_rate(self) -> float:
@@ -296,6 +298,14 @@ def compare_stages(reports: List[RunReport]) -> Dict[str, Any]:
         accuracy_regressed = False
         accuracy_delta = None
     fp_delta = candidate.false_positives - base.false_positives
+    old, new = base.fixture_results, candidate.fixture_results
+    common = old.keys() & new.keys()
+    lost = sorted(k for k in common if old[k] and not new[k])
+    gained = sorted(k for k in common if not old[k] and new[k])
+    missing = sorted(old.keys() - new.keys())
+    added = sorted(new.keys() - old.keys())
+    paired = bool(old or new)
+    incomplete = paired and (len(old) != base.scenarios or len(new) != candidate.scenarios)
     return {
         "stages": [
             {
@@ -317,6 +327,7 @@ def compare_stages(reports: List[RunReport]) -> Dict[str, Any]:
                 "mean_path_space": r.search_space,
                 "median_path_space": r.median_search_space,
                 "errors_caught": r.errors_caught,
+                "fixture_results": r.fixture_results,
             }
             for r in reports
         ],
@@ -332,6 +343,11 @@ def compare_stages(reports: List[RunReport]) -> Dict[str, Any]:
             "accuracy_regression": accuracy_regressed,
             "false_positive_delta": fp_delta,
             "false_positive_regression": fp_delta > 0,
+            "fixture_comparison": {
+                "enabled": paired, "incomplete": incomplete,
+                "lost": lost, "gained": gained, "missing": missing, "added": added,
+            },
+            "fixture_regression": bool(lost or missing or incomplete),
         },
     }
 

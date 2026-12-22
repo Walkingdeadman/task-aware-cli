@@ -584,9 +584,13 @@ class DeployGuardTests(unittest.TestCase):
                 self.assertFalse(r2["gv"])
                 self.assertEqual(store.load(a).task_id, a)
                 self.assertEqual(store.load(b).task_id, b)
-                # Same ID still replays idempotently
-                rep = e.create("check", {"matches": False}, a)
+                # Same request still replays. A changed request cannot inherit its success.
+                rep = e.create("check", {"matches": True}, a)
                 self.assertTrue(rep["replayed"])
+                conflict = e.create("check", {"matches": False}, a)
+                self.assertEqual(conflict["err"], "TASK_ID_CONFLICT")
+                self.assertFalse(conflict["gv"])
+                self.assertTrue(e.resume(a)["gv"])
                 self.assertEqual(len(calls), 2)
 
     def test_reverify_failed_rejects_stale_write_and_destructive_actions(self):

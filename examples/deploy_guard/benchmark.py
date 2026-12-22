@@ -8,6 +8,7 @@ search space product.
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 import tempfile
@@ -32,6 +33,17 @@ from examples.deploy_guard.stateless_cli import ATOMIC_TOOLS, run_atomic
 from examples.deploy_guard.task_cli import build_engine
 
 
+def expected_outcome(sc: dict, env: dict) -> bool:
+    """Check the simulated environment against the original fixture, independent of gv."""
+    rollback = sc["name"] == "bad_release_rollback"
+    expected = sc["prev_version"] if rollback else sc["target_version"]
+    return bool(
+        env.get("running_ver") == expected and env.get("config_valid") and not env.get("port_busy")
+        and bool(env.get("rolled_back")) == rollback
+        and (rollback or not (env.get("needs_migration") or env.get("new_version_broken")))
+    )
+
+
 def run_stateless_baseline() -> RunReport:
     """Simulate a competent agent using the 12-command stateless atomic CLI."""
     total_bytes = 0
@@ -42,6 +54,7 @@ def run_stateless_baseline() -> RunReport:
     errors_caught = 0
     per_task_spaces: List[int] = []
 
+    results = {}
     for sc in SCENARIOS:
         env = dict(sc)
         plan = ["check_env", "netstat_port"]
@@ -82,9 +95,10 @@ def run_stateless_baseline() -> RunReport:
         total_bytes += len(blob.encode("utf-8"))
         total_tokens += approx_tokens(blob)
         per_task_spaces.append(path_product(branch_counts))
-        if "200 OK" in last:
-            succeeded += 1
-            verified += 1
+        claimed = "200 OK" in last
+        results[sc["name"]] = claimed and expected_outcome(sc, env)
+        succeeded += int(claimed)
+        verified += int(results[sc["name"]])
 
     return RunReport(
         stage="传统无状态 CLI",
@@ -99,10 +113,12 @@ def run_stateless_baseline() -> RunReport:
         avg_candidates_per_turn=float(len(ATOMIC_TOOLS)),
         per_task_search_spaces=per_task_spaces,
         errors_caught=errors_caught,
+        false_positives=succeeded - verified,
+        fixture_results=results,
     )
 
 
-def run_task_aware() -> tuple[RunReport, dict]:
+def run_task_aware(*, auto: bool = True, compact: bool = True) -> tuple[RunReport, dict]:
     total_bytes = 0
     total_tokens = 0
     turns = 0
@@ -123,47 +139,57 @@ def run_task_aware() -> tuple[RunReport, dict]:
         "unhealthy_crash": "rollback",
     }
 
+    results = {}
     with tempfile.TemporaryDirectory(prefix="ta-compact-") as tmp:
         store = TaskStore(tmp)
-        engine = build_engine(store, auto_advance=True)
+        engine = build_engine(store, auto_advance=auto)
+        engine.compact_output = compact
+        state_key, acts_key, ok_key, gv_key, auto_key = (
+            ("st", "acts", "ok", "gv", "auto") if compact else
+            ("state", "available_actions", "done", "goal_verified", "auto_executed")
+        )
 
-        for sc in SCENARIOS:
-            resp = engine.create(f"Deploy {sc['name']}", scenario=dict(sc))
+        for idx, sc in enumerate(SCENARIOS):
+            tid = f"T-{idx:08d}"
+            resp = engine.create(f"Deploy {sc['name']}", scenario=dict(sc), task_id=tid)
             s = compact_json(resp)
             total_bytes += len(s.encode("utf-8"))
             total_tokens += approx_tokens(s)
             cli_calls += 1
             turns += 1
-            auto_steps += len(resp.get("auto") or [])
+            auto_steps += len(resp.get(auto_key) or [])
             path_branches: List[int] = []
 
             for _ in range(10):
-                if resp.get("ok"):
+                if resp[ok_key]:
                     break
-                st = resp["st"]
-                acts = resp.get("acts", [])
+                st = resp[state_key]
+                acts = resp[acts_key]
+                if policy.get(st) not in acts:
+                    break
                 candidates_seen.append(len(acts))
                 path_branches.append(len(acts))
                 if st in ("unhealthy_schema", "unhealthy_crash", "config_missing", "port_conflict"):
                     errors_caught += 1
-                resp = engine.act(resp["id"], policy[st])
+                resp = engine.act(tid, policy[st])
                 s = compact_json(resp)
                 total_bytes += len(s.encode("utf-8"))
                 total_tokens += approx_tokens(s)
                 cli_calls += 1
                 turns += 1
-                auto_steps += len(resp.get("auto") or [])
+                auto_steps += len(resp.get(auto_key) or [])
 
             per_task_spaces.append(path_product(path_branches))
-            if resp.get("ok") and resp.get("gv"):
-                succeeded += 1
-                verified += 1
+            claimed = resp[ok_key] and resp[gv_key]
+            results[sc["name"]] = claimed and expected_outcome(sc, store.load(tid).scenario)
+            succeeded += int(claimed)
+            verified += int(results[sc["name"]])
 
         learn_report = engine.learn()
 
     avg_cands = sum(candidates_seen) / len(candidates_seen) if candidates_seen else 1.0
     rep = RunReport(
-        stage="Task-Aware CLI（紧凑契约 + ed/gv）",
+        stage=f"Task-Aware CLI（{'紧凑' if compact else '完整'} / {'自动' if auto else '逐步'}）",
         scenarios=len(SCENARIOS),
         succeeded=succeeded,
         verified=verified,
@@ -175,30 +201,40 @@ def run_task_aware() -> tuple[RunReport, dict]:
         avg_candidates_per_turn=avg_cands,
         per_task_search_spaces=per_task_spaces,
         errors_caught=errors_caught,
+        false_positives=succeeded - verified,
+        fixture_results=results,
     )
     return rep, learn_report
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Offline scripted benchmark. No model is called.")
+    parser.add_argument("--json", action="store_true", help="Return all stages and fixture-level results as JSON")
+    args = parser.parse_args()
     r_base = run_stateless_baseline()
     r_ta, learn_report = run_task_aware()
 
-    reports = [r_base, r_ta]
-    print("### Before / After Benchmark (5 deterministic deploy scenarios)\n")
-    print(render_markdown_table(reports))
-    print("\n### Improvement Summary (Task-Aware vs Stateless baseline)\n")
+    reports = [r_base, run_task_aware(auto=False, compact=False)[0],
+               run_task_aware(auto=False)[0], run_task_aware(compact=False)[0], r_ta]
     summary = compare_stages(reports)
     imp = summary["improvement_vs_baseline"]
+    failed = any(r.verified != r.scenarios or r.false_positives for r in reports)
+    if args.json:
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return int(failed)
+    print("### Scripted offline benchmark (5 deploy scenarios, no model)\n")
+    print(render_markdown_table(reports))
+    print("\n### Improvement Summary (Task-Aware vs Stateless baseline)\n")
     print(f"- Output Tokens reduced: **{imp['token_reduction_pct']}%** ({r_base.total_output_tokens:,} → {r_ta.total_output_tokens:,})")
     print(f"- Output UTF-8 Bytes:    **{imp['bytes_reduction_pct']}%** ({r_base.total_output_bytes:,} → {r_ta.total_output_bytes:,})")
     print(f"- Agent Turns reduced:   **{imp['turn_reduction_pct']}%** ({r_base.agent_turns} → {r_ta.agent_turns})")
-    print(f"- Median path space:     **{imp['median_search_space_ratio']:,}×** ({r_base.median_search_space:,.0f} → {r_ta.median_search_space:.2f})")
-    print(f"- Mean path space:       **{imp['mean_search_space_ratio']:,}×** ({r_base.search_space:,.1f} → {r_ta.search_space:.2f})")
+    print("- Path products are descriptive branch counts, not measured speedups.")
+    print(f"- Paired fixtures: {imp['fixture_comparison']}")
     print(f"- Verify rate regression: **{imp['verify_rate_regression']}** (delta={imp['verify_rate_delta']})")
     print(f"- False pos regression:  **{imp['false_positive_regression']}** (delta={imp['false_positive_delta']})")
     print("\n### `task learn` Output (min_error_count=2, bytes_threshold=260)\n")
     print(json.dumps(learn_report, ensure_ascii=False, indent=2))
-    return 0
+    return int(failed)
 
 
 if __name__ == "__main__":

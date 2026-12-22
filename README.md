@@ -1,119 +1,92 @@
 # task-aware-cli
 
-> **不要单纯给 Agent 提供越来越多的工具，而是让工具本身理解越来越多的任务。**
+**让程序执行可确定的步骤，让 Agent 只处理需要判断的分支。** 把重复任务封装成可恢复、可验证的命令行工具。程序保留任务状态和证据，Agent 每次只看当前事实与合法动作。纯 Python 标准库，MIT 许可。
 
-一个极简、零第三方依赖（纯 Python 标准库）的 **Task-Aware CLI（任务感知型 CLI）** 参考框架、可运行示例与持续迭代方法论。
+[English](README.en.md) · [给 Agent 的短提示](prompts/iterate-task-cli.md) · [设计方法](METHODOLOGY.md) · [端侧与 GUI](docs/EDGE_AGENTS.md)
 
-> English documentation: [README.en.md](README.en.md)
+## 什么时候值得用
 
----
+| 任务 | 优先做法 |
+|---|---|
+| 查一个结果，或固定的一次性只读核验 | 直接查询或把探测合成一次汇总，先量输出与正确率 |
+| 构建、下载、批处理需要重启后续跑 | 记录已完成的步骤、游标和校验依据，恢复后核对外部状态 |
+| 提交、发布、GUI 操作可能丢回执 | 写前记录意图，结果未知时停止重放，用独立证据确认结果 |
+| 一次性创意任务、无法定义验收的开放探索 | 保留 Agent 判断，只封装可重复、可验证的局部步骤 |
 
-## 核心设计
-
-本框架默认采用**紧凑状态契约**（短键名 + 短动作 ID），只把当前决策所需的状态返回给模型，同时守住三条关键不变量：
-
-1. **始终保留 `ed` 与 `gv`**：即使在 `compact_output=True` 下仍返回 `ed`（`effect_delivered`）和 `gv`（`goal_verified`），错误键名统一为 `err`（非紧凑模式统一为 `error_code`）。
-2. **`dry-run` 禁置验证通过**：`TransitionResult(dry_run=True)` 强制 `goal_verified=False`，任务不会被误标完成。
-3. **按 `side_effect` 保护 `auto_advance`**：动作显式区分 `read` / `write` / `destructive`；破坏性操作（如停进程、无通用安全回滚原语的 `rollback`）**引擎层硬拦截，绝不自动执行**。
-
----
-
-## 快速体验：Before / After 实测对比
-
-仓库内置通用、零网络依赖示例 [`examples/deploy_guard/`](examples/deploy_guard/)（5 个确定性场景：正常发布、端口冲突、**退出码 0 但 `/health` 503 假启动**、配置漂移、坏版本回滚验证）：
-
-```bash
-python3 examples/deploy_guard/benchmark.py
-```
-
-| 阶段 | 成功率 | 验证率 | 决策轮数 (均值) | 自动步数 | UTF-8 Bytes | 估算 Tokens | 均值候选 | 路径空间 (中位/均值) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 传统无状态 CLI | 100% | 100% | 29 (5.8) | 0 | 5,642 | 1,485 | 12.00 | 2,985,984 / 14,983,834 |
-| Task-Aware CLI（紧凑契约 + `ed`/`gv`） | 100% | 100% | **8 (1.6)** | **12** | **1,674** | **440** | **1.33** | **1.00 / 1.20** |
-
-**相比传统无状态 CLI：**
-- 输出 Tokens 降低 **70.4%**（`1,485 → 440`），UTF-8 Bytes 降低 **70.3%**（`5,642 → 1,674`）
-- 决策轮数降低 **72.4%**（`29 → 8`），12 个只读/幂等单分支步骤自动推进（遇 `error_code` / `dry_run` / `failed` / 同态自环立即停下）
-- **`stop_stale` 与 `rollback` 均标记为 `destructive` 并保持显式人工/AI 决策**
-- `verify_rate_regression: False`（`delta = 0.0`），`false_positive_regression: False`（`delta = 0`）
-
-> 注：以上 Token/Bytes 统计**仅覆盖 JSON/文本控制面**（UTF-8 口径），不含多模态截图/视觉 Token。`路径空间` 展示各场景实际执行路径分支乘积（`Π branch_count_i`）的中位数与均值，避免固定深度或极端长路径拉偏。
-
----
-
-## 直接跑一下示例 CLI
-
-```bash
-# 1. 创建任务（只读 preflight 自动执行，端口冲突停在人工决策点并保留 ed/gv）
-python3 -m examples.deploy_guard.task_cli create --scenario port_conflict
-
-# 2. 破坏性操作必须显式选择（只暴露合法短动作 ID：stop_stale / abort）
-python3 -m examples.deploy_guard.task_cli act <TASK_ID> stop_stale
-
-# 3. dry-run 验证（硬保证 gv=false、ok=false）
-python3 -m examples.deploy_guard.task_cli --no-auto create --scenario clean_deploy
-python3 -m examples.deploy_guard.task_cli --no-auto act <TASK_ID> preflight
-python3 -m examples.deploy_guard.task_cli --no-auto act <TASK_ID> deploy --dry-run
-
-# 4. 断点恢复 & Trace 分析（参数可调）
-python3 -m examples.deploy_guard.task_cli resume <TASK_ID>
-python3 -m examples.deploy_guard.task_cli learn --min-errors 2 --bytes-threshold 260
-```
-
-运行全部单元测试与回归门禁（25 项）：
-
-```bash
-python3 -m unittest discover -s tests -v
-```
-
----
+框架提供状态管理和动作边界。怎样判断版本正确、按钮仍有效、用户是否授权，需要接入方实现。默认单执行者，多个执行者共享资源时还要实现认领、版本检查和互斥。
 
 ## 给 AI Agent 的快速入口
 
-直接复制下面这段话发给你的 Coding Agent（如 Claude Code、Codex、Antigravity 等），即可按本仓库的方法论评估并优化你自己的命令行或自动化任务：
+复制这段话给你的 Coding Agent，替换尖括号内容。
 
 ```text
-请先阅读 https://github.com/armyja/task-aware-cli 的 README.md、METHODOLOGY.md 和 prompts/iterate-task-cli.md（若涉及端侧/GUI/多模态，一并参考 docs/EDGE_AGENTS.md），然后评估并优化我当前项目中的 <目标任务或 CLI 路径>：
-
-1. 先用离线/无副作用的 fixture 记录基线（UTF-8 bytes、估算 Tokens、决策轮数、verify_rate / verification_accuracy，以及是否包含合法负例）。
-2. 如果确实适合状态化，直接设计紧凑状态契约（短键名 + 短动作 ID），始终保留 ed 与 gv，做好 dry_run 隔离、write 前持久化 pending_action、side_effect / 幂等 / 视觉成本分级与独立 verify，并用回归测试验证收益；如果只是一次性只读查询，直接如实建议单次汇总脚本。
-3. 完成后输出前后对比表。
-4. 如果在试用过程中发现 task-aware-cli 框架本身有缺陷或方法论有缺口，请先做最小离线复现并剔除所有私有路径、账号、凭据与业务敏感信息，再到 https://github.com/armyja/task-aware-cli/issues 提交 Issue。
+请按 https://github.com/armyja/task-aware-cli/blob/main/prompts/iterate-task-cli.md
+优化 <任务或 CLI 路径>。先用离线样例对比现状与一次汇总，明确成功证据、应该停止的条件、
+写入风险和恢复需求。只在确有收益时加入状态机。给我可运行的最小实现、按场景配对的回归测试
+和前后数据，区分模拟结果与真实模型测量。发现框架问题时请先生成脱敏复现和 Issue 草稿。
 ```
 
----
+提交反馈前请检查样例已去除凭证、私有路径和业务数据。[报告问题](https://github.com/armyja/task-aware-cli/issues)
 
-## 仓库结构
+## 三个离线实验
 
-```text
-task-aware-cli/
-├── task_aware/
-│   ├── core.py             # 状态机引擎、ed/gv 不变量、dry_run/side_effect 守卫、UTF-8 trace
-│   └── metrics.py          # UTF-8 统计、可配 learn 分析器、实测路径空间与回归检测
-├── examples/deploy_guard/
-│   ├── scenarios.py        # 5 个可复现离线故障场景（含假启动与回滚）
-│   ├── stateless_cli.py    # 基线：12 个传统原子命令
-│   ├── task_cli.py         # 紧凑契约 Task-Aware CLI
-│   └── benchmark.py        # 一键前后对比脚本
-├── tests/
-│   └── test_example.py     # 25 项单测与回归门禁
-├── docs/
-│   └── EDGE_AGENTS.md      # 端侧小模型分层、三层按需感知与真实对照实验协议
-├── prompts/
-│   └── iterate-task-cli.md # 可直接复制给 AI Agent 的迭代 SOP 提示词
-├── METHODOLOGY.md          # 方法论、GUI/副作用边界、度量口径与实战指南
-├── README.md               # 中文文档（默认）
-└── README.en.md            # English README
+在仓库根目录运行，无需网络、模型或设备。
+
+```bash
+python3 examples/deploy_guard/benchmark.py        # 分开测输出格式与自动推进
+python3 examples/deploy_guard/benchmark.py --json # 机器可读的逐场景结果
+python3 -m examples.player                       # 三种布局、失效观测、丢回执等 8 个场景
+python3 -m examples.snapshot_budget              # 比较保留全量历史与最近 8 步
+python3 -m unittest discover -s tests -v
 ```
 
----
+### 1. 部署任务中，哪一部分省了调用
 
-## 延伸阅读
+[部署示例](examples/deploy_guard/benchmark.py) 使用固定策略。5 个场景中，4 个预期上线目标版本，1 个预期恢复旧版本。计分会单独读取模拟环境，检查实际版本、配置、端口、迁移与回滚状态。
 
-- [METHODOLOGY.md](METHODOLOGY.md) — 方法论、GUI/副作用硬边界与度量口径
-- [docs/EDGE_AGENTS.md](docs/EDGE_AGENTS.md) — 端侧小模型分层职责、三层按需感知、双层状态机跨版本适配、长程门禁与真实模型对照实验协议
-- [prompts/iterate-task-cli.md](prompts/iterate-task-cli.md) — 可直接复制给 AI Agent 的迭代 SOP 提示词
+| 接口与执行方式 | 外部调用总数 | 内部自动步数 | 输出 UTF-8 字节 | 估算输出 Tokens | 结果符合预期 |
+|---|---:|---:|---:|---:|---:|
+| 原子命令与原始日志 | 29 | 0 | 5,642 | 1,485 | 5/5 |
+| 完整输出，逐步调用 | 20 | 0 | 5,479 | 1,440 | 5/5 |
+| 紧凑输出，逐步调用 | 20 | 0 | 3,002 | 790 | 5/5 |
+| 完整输出，自动推进 | 8 | 12 | 2,728 | 720 | 5/5 |
+| 紧凑输出，自动推进 | **8** | **12** | **1,674** | **440** | **5/5** |
 
-## License
+后四行共用任务逻辑、动作 ID 和决策策略。自动推进把外部调用从 20 次降到 8 次。在自动推进下切换成紧凑输出，字节从 2,728 降到 1,674。持久化的作用要通过中断恢复实验验证。
 
-[MIT](LICENSE)
+原子命令与任务接口也有业务逻辑差异，例如后者默认先迁移再启动。单测另行关闭预迁移，验证退出码 0 但 HTTP 503 的路径。这里没有调用模型，只统计工具返回的文本。真实输入、图片、推理时间和成功率需要[独立评测](docs/EDGE_AGENTS.md)。分支数乘积仅描述候选规模。
+
+### 2. 一套语义动作适配三种界面
+
+[播放器示例](examples/player.py) 对底部播放栏、工具栏、浮窗统一暴露 `open_player` 和 `next_track`。适配器在操作前重读窗口代次和控件，操作后读取曲目。布局未知、匹配不唯一或窗口过期时不会点击。回执丢失时新建引擎读取原快照，验证曲目后结束，切歌只执行一次。点击无效时返回 `TRACK_MISMATCH`。这些结果来自模拟界面。
+
+### 3. 长任务的快照开销
+
+[快照实验](examples/snapshot_budget.py) 固定事实和返回内容，执行 256 次只读操作。可用 `TaskEngine(..., history_limit=8)` 仅在快照里保留最近 8 步，同时保留总步数与独立事件日志。默认保留完整历史。只有当处理器不依赖更早的历史时才开启。累计字节统计不含日志和文件系统开销。
+
+## 试用一次带人工决策的流程
+
+```bash
+python3 -m examples.deploy_guard.task_cli create --scenario port_conflict --task-id demo
+python3 -m examples.deploy_guard.task_cli actions demo --describe
+python3 -m examples.deploy_guard.task_cli act demo stop_stale
+python3 -m examples.deploy_guard.task_cli resume demo
+python3 -m examples.deploy_guard.task_cli verify demo
+python3 -m examples.deploy_guard.task_cli learn --min-errors 2 --bytes-threshold 260
+```
+
+示例只改变本地模拟状态。真实项目中，显式选择动作仍须遵守执行方的授权规则。同一 ID 和相同创建参数会返回已有任务，变更输入会收到 `TASK_ID_CONFLICT`。重跑新任务请换 ID。
+
+```bash
+python3 -m examples.deploy_guard.task_cli --no-auto create --scenario clean_deploy --task-id preview
+python3 -m examples.deploy_guard.task_cli --no-auto act preview preflight
+python3 -m examples.deploy_guard.task_cli --no-auto act preview deploy --dry-run
+```
+
+- `ed` 表示动作下发已确认，`gv` 表示目标已验证。拒绝执行和预演的 `ed` 为假。看到 `pending` 时，结果未知，先核对下游，禁止直接重试。即使回执丢失，仍可凭新证据得到 `gv=true`。
+- `acts` 只列当前合法动作。`actions --describe` 按需给出副作用、幂等性、成本与预演支持。破坏性操作、非幂等写入和显式门控动作不会自动推进。
+- `--dry-run` 只调用独立预演或只读探测。没有预演实现的写动作返回 `DRY_RUN_UNSUPPORTED`。任务处理器负责 I/O 超时、验证依据与证据有效期。
+
+## 继续阅读
+
+[状态机与存储](task_aware/core.py) · [度量与改进提案](task_aware/metrics.py) · [回归测试](tests/) · [MIT](LICENSE)

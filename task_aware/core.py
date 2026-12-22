@@ -67,6 +67,10 @@ class ActionSpec:
     def __post_init__(self) -> None:
         if self.side_effect not in VALID_SIDE_EFFECTS:
             raise ValueError(f"invalid side_effect: {self.side_effect!r} (expected {VALID_SIDE_EFFECTS})")
+        if self.cost_class not in ("control", "vision", "external"):
+            raise ValueError(f"invalid cost_class: {self.cost_class!r}")
+        if not all(isinstance(v, bool) for v in (self.safe_auto, self.idempotent, self.requires_explicit_gate)):
+            raise TypeError("action safety flags must be booleans")
         if self.side_effect == "read":
             self.idempotent = True
 
@@ -97,6 +101,8 @@ class TransitionResult:
     progress_key: Optional[str] = None
 
     def __post_init__(self) -> None:
+        if not all(isinstance(v, bool) for v in (self.effect_delivered, self.goal_verified, self.dry_run, self.failed)):
+            raise TypeError("transition flags must be booleans")
         if self.dry_run:
             self.effect_delivered = False
             self.goal_verified = False
@@ -125,6 +131,7 @@ class TaskState:
     verified_at_step: Optional[int] = None
     reverify_failed: bool = False
     pending_action: Optional[Dict[str, Any]] = None
+    request_hash: Optional[str] = None  # Original input, before handlers change scenario.
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -147,6 +154,7 @@ class TaskState:
             "verified_at_step": self.verified_at_step,
             "reverify_failed": self.reverify_failed,
             "pending_action": self.pending_action,
+            "request_hash": self.request_hash,
         }
 
     @classmethod
@@ -171,6 +179,7 @@ class TaskState:
             verified_at_step=data.get("verified_at_step"),
             reverify_failed=bool(data.get("reverify_failed", False)),
             pending_action=data.get("pending_action"),
+            request_hash=data.get("request_hash"),
         )
 
 
@@ -196,24 +205,24 @@ class TaskStore:
             return None
         return self.root / f"{safe}.json"
 
-    def _resolve_existing_path(self, task_id: str) -> Optional[Path]:
+    def _read_snapshot(self, task_id: str) -> Optional[Dict[str, Any]]:
         hashed = self._task_path(task_id)
         if hashed.exists():
             data = json.loads(hashed.read_text(encoding="utf-8"))
             if data.get("task_id") != task_id:
                 raise ValueError(f"task_id collision: requested {task_id!r}, stored {data.get('task_id')!r}")
-            return hashed
+            return data
         legacy = self._legacy_path(task_id)
         if legacy is not None and legacy.exists():
             data = json.loads(legacy.read_text(encoding="utf-8"))
             if data.get("task_id") == task_id:
-                return legacy
+                return data
             # Legacy filename belongs to a different ID; leave it untouched.
             return None
         return None
 
     def exists(self, task_id: str) -> bool:
-        return self._resolve_existing_path(task_id) is not None
+        return self._read_snapshot(task_id) is not None
 
     def save(self, task: TaskState) -> None:
         task.updated_at = utc_ts()
@@ -242,12 +251,9 @@ class TaskStore:
                 pass
 
     def load(self, task_id: str) -> TaskState:
-        p = self._resolve_existing_path(task_id)
-        if p is None:
+        data = self._read_snapshot(task_id)
+        if data is None:
             raise FileNotFoundError(f"task not found: {task_id}")
-        data = json.loads(p.read_text(encoding="utf-8"))
-        if data.get("task_id") != task_id:
-            raise ValueError(f"task_id collision: requested {task_id!r}, stored {data.get('task_id')!r}")
         return TaskState.from_dict(data)
 
     def log_trace(self, event: Dict[str, Any]) -> None:
@@ -289,17 +295,32 @@ class TaskEngine:
         max_auto_steps: int = 8,
         # optional view-layer projector so durable disk facts never bloat responses.
         fact_projector: Optional[Callable[[TaskState], Dict[str, Any]]] = None,
+        history_limit: Optional[int] = None,
     ):
         self.store = store
         self.initial_state = initial_state
         self.actions_for_state = actions_for_state
         self.verifier = verifier
         self.discoverer = discoverer
+        if not isinstance(auto_advance, bool):
+            raise TypeError("auto_advance must be a boolean")
         self.auto_advance = auto_advance
         self.compact_output = compact_output
         self.id_only_actions = id_only_actions
         self.max_auto_steps = max_auto_steps
         self.fact_projector = fact_projector
+        if history_limit is not None and (type(history_limit) is not int or history_limit < 1):
+            raise ValueError("history_limit must be a positive integer or None")
+        self.history_limit = history_limit
+
+    def _delivery_flags(self, task: TaskState, *, rejected: bool = False) -> Dict[str, bool]:
+        """A pending write has no confirmed delivery, even after a successful read."""
+        flags = self._persisted_flags(task) or {}
+        ed = bool(flags.get("effect_delivered")) and not rejected and task.pending_action is None
+        gv = bool(flags.get("goal_verified"))
+        if self.compact_output:
+            return {"ed": ed, "gv": gv}
+        return {"effect_delivered": ed, "goal_verified": gv}
 
     def _format_actions(self, specs: List[ActionSpec]) -> Any:
         if self.id_only_actions:
@@ -347,6 +368,11 @@ class TaskEngine:
                 for k, v in extra.items():
                     if v is not None and v != "" and v != {}:
                         out[k] = v
+            for key, value in self._delivery_flags(task).items():
+                out.setdefault(key, value)
+            if task.pending_action is not None:
+                out["ed"] = False
+                out.setdefault("err", "PENDING_OUTCOME_UNKNOWN")
             return out
 
         out = {
@@ -366,6 +392,11 @@ class TaskEngine:
             out["auto_executed"] = auto_steps
         if extra:
             out.update(extra)
+        for key, value in self._delivery_flags(task).items():
+            out.setdefault(key, value)
+        if task.pending_action is not None:
+            out["effect_delivered"] = False
+            out.setdefault("error_code", "PENDING_OUTCOME_UNKNOWN")
         return out
 
     def _err_extra(self, code: str, message: str) -> Dict[str, Any]:
@@ -447,13 +478,35 @@ class TaskEngine:
         scenario: Optional[Dict[str, Any]] = None,
         task_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        tid = task_id or f"T-{uuid.uuid4().hex[:8]}"
+        if task_id is None:
+            for _ in range(8):
+                tid = f"T-{uuid.uuid4().hex[:8]}"
+                if not self._exists(tid):
+                    break
+            else:
+                raise RuntimeError("could not allocate a unique task ID")
+        elif isinstance(task_id, str) and task_id:
+            tid = task_id
+        else:
+            raise ValueError("task_id must be a non-empty string")
+        original = json.dumps([goal, scenario or {}], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        request_hash = hashlib.sha256(original.encode("utf-8")).hexdigest()
         # never overwrite or re-open an existing task on duplicate create().
         if task_id is not None and self._exists(tid):
             existing = self.store.load(tid)
+            if existing.goal != goal or existing.request_hash not in (None, request_hash):
+                # Never report another request's success or expose its actions.
+                view = self._view(TaskState(tid, goal, self.initial_state, failed=True),
+                                  extra=self._err_extra("TASK_ID_CONFLICT", "task ID belongs to a different request"))
+                self.store.log_trace({"op": "reject", "task_id": tid, "state": existing.state,
+                                      "action": "create", "error_code": "TASK_ID_CONFLICT",
+                                      "bytes": utf8_bytes(view)})
+                return view
             flags = self._persisted_flags(existing)
             extra = self._flags_extra(flags, include_summary=False) if flags is not None else {}
             extra["replayed"] = True
+            if existing.pending_action is not None:
+                extra.update(self._err_extra("PENDING_OUTCOME_UNKNOWN", "verify pending outcome first"))
             view = self._view(existing, extra=extra)
             self.store.log_trace({
                 "op": "create_replay",
@@ -468,13 +521,15 @@ class TaskEngine:
             goal=goal,
             state=self.initial_state,
             scenario=dict(scenario or {}),
+            request_hash=request_hash,
         )
         auto_steps: List[str] = []
         preview_flags: Optional[Dict[str, Any]] = None
         stop_reason: Optional[str] = None
         if self.auto_advance:
             auto_steps, preview_flags, stop_reason = self._run_auto_chain(task)
-        self.store.save(task)
+        if not auto_steps:  # Every completed transition already committed its own snapshot.
+            self.store.save(task)
 
         flags = preview_flags if preview_flags is not None else self._persisted_flags(task)
         extra = self._flags_extra(flags) if flags is not None else None
@@ -501,6 +556,30 @@ class TaskEngine:
             "pk": progress_key,
         })
 
+    def _execute(self, task: TaskState, spec: ActionSpec, params: Dict[str, Any]) -> TransitionResult:
+        """Use the same write-ahead and snapshot rules for explicit and automatic actions."""
+        writing = spec.side_effect in ("write", "destructive")
+        if writing:
+            task.pending_action = {
+                "id": uuid.uuid4().hex[:8],
+                "action": spec.id,
+                "from_state": task.state,
+                "side_effect": spec.side_effect,
+                "started_at": utc_ts(),
+                "outcome": "in_flight_unknown",
+            }
+            self.store.save(task)
+        snapshot = copy.deepcopy(task)
+        res = spec.handler(snapshot, params)
+        if res.dry_run:
+            # An unexpected preview must not persist changes made by the handler.
+            if writing:
+                task.pending_action = None
+                self.store.save(task)
+        else:
+            task.facts, task.scenario, task.obs = snapshot.facts, snapshot.scenario, snapshot.obs
+        return res
+
     def _run_auto_chain(self, task: TaskState) -> Tuple[List[str], Optional[Dict[str, Any]], Optional[str]]:
         executed: List[str] = []
         preview_flags: Optional[Dict[str, Any]] = None
@@ -516,8 +595,7 @@ class TaskEngine:
                 break
             spec = specs[0]
             prev_state = task.state
-            snapshot = copy.deepcopy(task)
-            res = spec.handler(snapshot, {})
+            res = self._execute(task, spec, {})
             if res.dry_run:
                 self.store.log_trace({
                     "op": "dry_run",
@@ -539,9 +617,6 @@ class TaskEngine:
                 }
                 stop_reason = "dry_run"
                 break
-            task.facts = snapshot.facts
-            task.scenario = snapshot.scenario
-            task.obs = snapshot.obs
             self._apply_transition(task, spec, res, auto=True)
             self.store.save(task)
             executed.append(spec.id)
@@ -550,6 +625,9 @@ class TaskEngine:
                 break
             if res.error_code or res.failed:
                 stop_reason = "error"
+                break
+            if not res.effect_delivered:
+                stop_reason = "not_delivered"
                 break
             sig = self._progress_signature(task, res.progress_key)
             if res.new_state == prev_state and res.progress_key is None:
@@ -617,6 +695,8 @@ class TaskEngine:
             "error_code": res.error_code,
             "summary": res.summary,
         })
+        if self.history_limit is not None:
+            del task.history[:-self.history_limit]
         self.store.log_trace({
             "op": "act",
             "task_id": task.task_id,
@@ -648,12 +728,21 @@ class TaskEngine:
         })
         return view
 
-    def actions(self, task_id: str) -> Dict[str, Any]:
+    def actions(self, task_id: str, *, describe: bool = False) -> Dict[str, Any]:
         task = self.store.load(task_id)
         specs = self._available_specs(task)
-        view = {"id": task.task_id, "st": task.state, "acts": self._format_actions(specs)} if self.compact_output else {
-            "task_id": task.task_id, "state": task.state, "actions": self._format_actions(specs)
+        entries = [{
+            "id": s.id, "description": s.desc, "side_effect": s.side_effect,
+            "idempotent": s.idempotent, "cost_class": s.cost_class,
+            "requires_explicit_gate": s.requires_explicit_gate,
+            "auto_eligible": s.auto_eligible, "can_preview": s.preview is not None or s.side_effect == "read",
+        } for s in specs] if describe else self._format_actions(specs)
+        view = {"id": task.task_id, "st": task.state, "acts": entries} if self.compact_output else {
+            "task_id": task.task_id, "state": task.state, "actions": entries
         }
+        view.update(self._delivery_flags(task))
+        if task.pending_action is not None:
+            view.update(self._err_extra("PENDING_OUTCOME_UNKNOWN", "verify pending outcome first"))
         self.store.log_trace({
             "op": "actions",
             "task_id": task_id,
@@ -670,6 +759,7 @@ class TaskEngine:
             flags = self._persisted_flags(task)
             extra = self._flags_extra(flags, include_summary=False) if flags is not None else {}
             extra.update(self._err_extra("TASK_ALREADY_TERMINAL", "task already terminal"))
+            extra.update(self._delivery_flags(task, rejected=True))
             view = self._view(task, extra=extra)
             self.store.log_trace({
                 "op": "reject",
@@ -699,15 +789,15 @@ class TaskEngine:
 
         specs = self._available_specs(task)
         spec = next((s for s in specs if s.id == action_id), None)
-        if spec is None:
-            err_code = "REVERIFY_WRITE_BLOCKED" if task.reverify_failed else "INVALID_ACTION_FOR_STATE"
-            extra = self._err_extra(err_code, f"invalid '{action_id}' in '{task.state}'")
-            if self.compact_output:
-                extra["ed"] = False
-                extra["gv"] = bool(task.goal_verified)
+        call_params = dict(params or {})
+        if spec is None or not isinstance(call_params.get("dry_run", False), bool):
+            if spec is None:
+                err_code = "REVERIFY_WRITE_BLOCKED" if task.reverify_failed else "INVALID_ACTION_FOR_STATE"
+                extra = self._err_extra(err_code, f"invalid '{action_id}' in '{task.state}'")
             else:
-                extra["effect_delivered"] = False
-                extra["goal_verified"] = bool(task.goal_verified)
+                err_code = "INVALID_DRY_RUN"
+                extra = self._err_extra(err_code, "dry_run must be a boolean")
+            extra.update(self._delivery_flags(task, rejected=True))
             view = self._view(task, extra=extra)
             self.store.log_trace({
                 "op": "reject",
@@ -719,7 +809,6 @@ class TaskEngine:
             })
             return view
 
-        call_params = dict(params or {})
         requested_dry = call_params.get("dry_run") is True
 
         # NEVER call a write/destructive execution handler on dry_run!
@@ -777,23 +866,8 @@ class TaskEngine:
             })
             return view
 
-        # write-ahead pending marker BEFORE calling write/destructive handler.
-        if spec.side_effect in ("write", "destructive"):
-            task.pending_action = {
-                "id": uuid.uuid4().hex[:8],
-                "action": spec.id,
-                "from_state": task.state,
-                "side_effect": spec.side_effect,
-                "started_at": utc_ts(),
-                "outcome": "in_flight_unknown",
-            }
-            self.store.save(task)
-
-        res = spec.handler(task, call_params)
+        res = self._execute(task, spec, call_params)
         if res.dry_run:
-            # Handler returned dry_run unexpectedly: clear pending marker cleanly without advancing state.
-            task.pending_action = None
-            self.store.save(task)
             self._apply_transition(task, spec, res, auto=False)
             preview_flags = {
                 "effect_delivered": False,
@@ -826,7 +900,6 @@ class TaskEngine:
         stop_reason: Optional[str] = None
         if self.auto_advance and not task.done and not task.failed and not explicit_err and explicit_ed:
             auto_steps, _, stop_reason = self._run_auto_chain(task)
-            self.store.save(task)
 
         resp_flags = {
             "effect_delivered": explicit_ed,
@@ -852,17 +925,26 @@ class TaskEngine:
 
     def verify(self, task_id: str) -> Dict[str, Any]:
         task = self.store.load(task_id)
-        raw_res = self.verifier(task)
+        try:
+            raw_res = self.verifier(copy.deepcopy(task))
+        except Exception as exc:
+            # No fresh evidence. Invalidate a previous success, leave pending writes locked.
+            raw_res = (False, "verification probe failed", {}, f"VERIFY_{type(exc).__name__.upper()}")
         err_code: Optional[str] = None
         if isinstance(raw_res, dict):
-            ok = bool(raw_res.get("ok"))
+            ok = raw_res.get("ok")
             msg = str(raw_res.get("msg", ""))
-            facts = raw_res.get("facts") or {}
+            facts = raw_res.get("facts", {})
             err_code = raw_res.get("error_code")
-        elif len(raw_res) == 4:
+        elif isinstance(raw_res, (tuple, list)) and len(raw_res) == 4:
             ok, msg, facts, err_code = raw_res
-        else:
+        elif isinstance(raw_res, (tuple, list)) and len(raw_res) == 3:
             ok, msg, facts = raw_res
+        else:
+            ok, msg, facts = None, "", {}
+        if (not isinstance(ok, bool) or not isinstance(msg, str) or not isinstance(facts, dict)
+                or (err_code is not None and not isinstance(err_code, str)) or (ok and err_code)):
+            ok, msg, facts, err_code = False, "invalid verification result", {}, "INVALID_VERIFIER_RESULT"
         if facts:
             task.facts.update(facts)
         # extract UPPER_SNAKE error code prefix (e.g. "ROOT_MISMATCH: ...") if verifier omitted one.
@@ -878,6 +960,9 @@ class TaskEngine:
             task.done = True
             task.failed = False
             task.reverify_failed = False
+            if task.pending_action is not None:
+                # The end state is proven, but there was no acknowledgement for this write.
+                task.last_effect_delivered = False
             task.pending_action = None
             task.last_error_code = None
             task.verified_at_step = task.attempts
@@ -945,10 +1030,15 @@ class TaskEngine:
             })
             return view
         try:
-            found = self.discoverer(task)
+            found = self.discoverer(copy.deepcopy(task))
+            if not isinstance(found, dict):
+                raise TypeError("discoverer must return a dictionary")
         except Exception as exc:
             err_code = f"DISCOVER_{type(exc).__name__.upper()}"
-            view = self._view(task, extra=self._err_extra(err_code, str(exc)))
+            if replace_obs:
+                task.obs = {}
+                self.store.save(task)
+            view = self._view(task, extra=self._err_extra(err_code, "discovery probe failed"))
             self.store.log_trace({
                 "op": "discover",
                 "task_id": task_id,
