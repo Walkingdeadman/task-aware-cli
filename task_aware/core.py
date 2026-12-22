@@ -498,7 +498,7 @@ class TaskEngine:
 
     def _persisted_flags(self, task: TaskState) -> Optional[Dict[str, Any]]:
         if task.last_effect_delivered is None and task.goal_verified is None and task.last_error_code is None:
-            if not task.history:
+            if not task.history and not task.last_dry_run:
                 return None
         ed = task.last_effect_delivered
         gv = task.goal_verified
@@ -579,7 +579,11 @@ class TaskEngine:
         goal: str,
         scenario: Optional[Dict[str, Any]] = None,
         task_id: Optional[str] = None,
+        *,
+        dry_run: bool = False,
     ) -> Dict[str, Any]:
+        if not isinstance(dry_run, bool):
+            raise TypeError("dry_run must be a boolean")
         if task_id is None:
             for _ in range(8):
                 tid = f"T-{uuid.uuid4().hex[:8]}"
@@ -596,6 +600,13 @@ class TaskEngine:
         # never overwrite or re-open an existing task on duplicate create().
         if task_id is not None and self._exists(tid):
             existing = self.store.load(tid)
+            if dry_run:
+                # Never preview over a live or completed task, even on a replay.
+                conflict = TaskState(tid, goal, self.initial_state)
+                return self._view(conflict, extra={
+                    **self._err_extra("TASK_ID_CONFLICT", "use a fresh preview ID"),
+                    "dry" if self.compact_output else "dry_run": True, "plan": [],
+                }, _inspected=([], None))
             if existing.goal != goal or existing.request_hash not in (None, request_hash):
                 # Never report another request's success or expose its actions.
                 view = self._view(TaskState(tid, goal, self.initial_state, failed=True),
@@ -628,12 +639,17 @@ class TaskEngine:
         auto_steps: List[str] = []
         preview_flags: Optional[Dict[str, Any]] = None
         stop_reason: Optional[str] = None
+        if dry_run:
+            return self._preview_chain(copy.deepcopy(task))
         if self.auto_advance:
             auto_steps, preview_flags, stop_reason = self._run_auto_chain(task)
         if not auto_steps:  # Every completed transition already committed its own snapshot.
             self.store.save(task)
 
         flags = preview_flags if (preview_flags is not None and not auto_steps) else self._persisted_flags(task)
+        if flags and auto_steps and stop_reason == "dry_run":
+            # Report the committed action, with the later preview as the stop reason.
+            flags["dry_run"] = False
         extra = self._flags_extra(flags) if flags is not None else {}
         extra.update(self._auto_stop_extra(
             stop_reason,
@@ -656,6 +672,35 @@ class TaskEngine:
         self.store.log_trace(ev)
         return view
 
+    def _preview_chain(self, task: TaskState) -> Dict[str, Any]:
+        """Read ahead on a disposable task. Never call a write, save, or log."""
+        plan = []
+        extra = {"dry" if self.compact_output else "dry_run": True, "plan": plan}
+        seen = {self._progress_signature(task)}
+        for _ in range(self.max_auto_steps):
+            specs, error = self._inspect_specs(task)
+            if error or len(specs) != 1:
+                break
+            spec = specs[0]
+            if spec.side_effect != "read" or not spec.auto_eligible:
+                break
+            plan.append(spec.id)
+            probe = spec.preview or spec.handler
+            res = probe(copy.deepcopy(task), {"dry_run": True})
+            if not _is_valid_state_name(res.new_state) or _is_contradictory_result(res):
+                extra.update(self._err_extra("INVALID_PREVIEW", "invalid read result"))
+                break
+            task.facts.update(res.facts)
+            if res.error_code or res.failed or res.outcome_unknown or not (res.effect_delivered or res.dry_run):
+                extra.update(self._err_extra(res.error_code or "PREVIEW_STOPPED", res.summary))
+                break
+            task.state = res.new_state
+            signature = self._progress_signature(task, res.progress_key)
+            if res.goal_verified or signature in seen:
+                break
+            seen.add(signature)
+        return self._view(task, extra=extra)
+
     def _progress_signature(self, task: TaskState, progress_key: Optional[str] = None) -> str:
         return compact_json({
             "st": task.state,
@@ -668,6 +713,7 @@ class TaskEngine:
         """Use the same write-ahead and snapshot rules for explicit and automatic actions."""
         writing = spec.side_effect in ("write", "destructive")
         if writing:
+            task.last_dry_run = False
             task.pending_action = {
                 "id": uuid.uuid4().hex[:8],
                 "action": spec.id,
@@ -683,7 +729,8 @@ class TaskEngine:
             # An unexpected preview must not persist changes made by the handler.
             if writing:
                 task.pending_action = None
-                self.store.save(task)
+            task.last_dry_run = True
+            self.store.save(task)
         elif _is_valid_state_name(res.new_state) and not _is_contradictory_result(res) and not res.outcome_unknown:
             task.facts, task.scenario, task.obs = snapshot.facts, snapshot.scenario, snapshot.obs
         return res
@@ -1156,27 +1203,10 @@ class TaskEngine:
                     dry_run=True,
                     failed=False,
                 )
-            self.store.log_trace(self._apply_transition(task, spec, res, auto=False))
-            preview_flags = {
-                "effect_delivered": False,
-                "goal_verified": False,
-                "dry_run": True,
-                "error_code": res.error_code,
-                "summary": res.summary,
-            }
-            inspected = self._inspect_specs(task)
-            view = self._view(task, extra=self._flags_extra(preview_flags), _inspected=inspected)
-            self.store.log_trace({
-                "op": "resp",
-                "task_id": task_id,
-                "state": task.state,
-                "dry_run": True,
-                "bytes": utf8_bytes(view),
-                **self._next_trace_meta(task, specs=inspected[0]),
-            })
-            return view
-
-        res = self._execute(task, spec, call_params)
+            task.last_dry_run = True
+            self.store.save(task)
+        else:
+            res = self._execute(task, spec, call_params)
         if res.dry_run:
             self.store.log_trace(self._apply_transition(task, spec, res, auto=False))
             preview_flags = {
@@ -1263,6 +1293,15 @@ class TaskEngine:
 
     def verify(self, task_id: str) -> Dict[str, Any]:
         task = self.store.load(task_id)
+        if task.last_dry_run:
+            view = self._view(task, extra={
+                **self._err_extra("DRY_RUN_NOT_EXECUTED", "last action was a preview"),
+                "dry" if self.compact_output else "dry_run": True,
+                **self._delivery_flags(task, rejected=True),
+            })
+            self.store.log_trace({"op": "verify", "task_id": task_id, "state": task.state,
+                                  "error_code": "DRY_RUN_NOT_EXECUTED", "bytes": utf8_bytes(view)})
+            return view
         try:
             raw_res = self.verifier(copy.deepcopy(task))
         except Exception as exc:

@@ -233,6 +233,7 @@ def main(argv: List[str] | None = None) -> int:
     c.add_argument("--goal", default="Deploy service and verify /health 200")
     c.add_argument("--scenario", default="clean_deploy")
     c.add_argument("--task-id", default=None)
+    c.add_argument("--dry-run", action="store_true", help="Preview safe reads without creating a task")
 
     for name in ("status", "actions", "verify", "resume", "discover"):
         sp = sub.add_parser(name)
@@ -254,7 +255,8 @@ def main(argv: List[str] | None = None) -> int:
     engine = build_engine(store, auto_advance=not args.no_auto)
 
     if args.cmd == "create":
-        out = engine.create(args.goal, scenario=get_scenario(args.scenario), task_id=args.task_id)
+        out = engine.create(args.goal, scenario=get_scenario(args.scenario), task_id=args.task_id,
+                            dry_run=args.dry_run)
     elif args.cmd == "status":
         out = engine.status(args.task_id)
     elif args.cmd == "actions":
