@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import statistics
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Dict, List
@@ -32,8 +33,8 @@ class RunReport:
     total_output_bytes: int
     total_output_tokens: int
     avg_candidates_per_turn: float
-    # Per-task actual product of branching factors along executed path (optional).
-    # Falls back to avg_candidates_per_turn ** avg_turns when not supplied.
+    # Per-task actual products of branching factors along executed path (recommended).
+    per_task_search_spaces: List[int] | None = None
     avg_actual_search_space: float | None = None
     errors_caught: int = 0
     false_positives: int = 0
@@ -57,9 +58,17 @@ class RunReport:
 
     @property
     def search_space(self) -> float:
+        if self.per_task_search_spaces:
+            return round(sum(self.per_task_search_spaces) / len(self.per_task_search_spaces), 2)
         if self.avg_actual_search_space is not None:
             return round(max(1.0, self.avg_actual_search_space), 2)
         return round(max(1.0, self.avg_candidates_per_turn) ** max(1.0, self.avg_turns), 2)
+
+    @property
+    def median_search_space(self) -> float:
+        if self.per_task_search_spaces:
+            return round(float(statistics.median(self.per_task_search_spaces)), 2)
+        return self.search_space
 
 
 def analyze_trace(
@@ -71,10 +80,6 @@ def analyze_trace(
 
     Proposals follow Propose -> Test -> Promote: humans/AI turn them into rules
     backed by regression fixtures before promoting.
-
-    Args:
-        min_error_count: minimum occurrences of `(state, error_code)` before proposing a rule.
-        bytes_threshold: tunable guideline (UTF-8 bytes) for flagging verbose responses.
     """
     transitions = Counter()
     failures = Counter()
@@ -82,12 +87,22 @@ def analyze_trace(
     bytes_by_state: Dict[str, List[int]] = defaultdict(list)
     branches_by_state: Dict[str, List[int]] = defaultdict(list)
     side_effects_by_state: Dict[str, set[str]] = defaultdict(set)
+    idempotent_by_state: Dict[str, List[bool]] = defaultdict(list)
+    auto_loops = Counter()
+    unverified_effects = 0
+    dry_run_count = 0
 
     for ev in events:
         op = ev.get("op")
-        if op == "act":
+        if op == "dry_run":
+            dry_run_count += 1
+        elif op == "act":
             key = (ev.get("from", "?"), ev.get("action", "?"), ev.get("to", "?"))
             transitions[key] += 1
+            if ev.get("effect_delivered") and not ev.get("goal_verified"):
+                unverified_effects += 1
+            if ev.get("auto") and ev.get("from") == ev.get("to"):
+                auto_loops[(ev.get("from", "?"), ev.get("action", "?"))] += 1
             if ev.get("error_code"):
                 failures[(ev.get("from", "?"), ev["error_code"])] += 1
         elif op == "reject":
@@ -103,13 +118,16 @@ def analyze_trace(
                 branches_by_state[st].append(int(ev["branch_count"]))
             for se in ev.get("next_side_effects") or []:
                 side_effects_by_state[st].add(str(se))
+            for idem in ev.get("next_idempotent") or []:
+                idempotent_by_state[st].append(bool(idem))
 
     proposals: List[Dict[str, Any]] = []
 
-    # 1. Single-branch states => distinguish read-only vs side-effect/destructive!
+    # 1. Single-branch states => distinguish read / idempotent write / non-idempotent write / destructive!
     for st, counts in branches_by_state.items():
         if counts and max(counts) == 1 and len(counts) >= 2:
             ses = side_effects_by_state.get(st, set())
+            idems = idempotent_by_state.get(st, [])
             if "destructive" in ses:
                 proposals.append({
                     "kind": "require_explicit_decision",
@@ -126,16 +144,34 @@ def analyze_trace(
                     "evidence": f"observed {len(counts)}x with 1 read-only action",
                     "recommendation": f"Mark the sole read-only action in '{st}' safe_auto=True.",
                 })
-            else:
+            elif ses == {"write"} and idems and all(idems):
                 proposals.append({
                     "kind": "review_auto_advance",
                     "state": st,
+                    "side_effect": "write(idempotent)",
+                    "evidence": f"observed {len(counts)}x with 1 idempotent write action",
+                    "recommendation": f"Verify rollback safety before setting safe_auto=True in '{st}'.",
+                })
+            else:
+                proposals.append({
+                    "kind": "require_explicit_decision",
+                    "state": st,
                     "side_effect": ",".join(sorted(ses)) or "unknown",
-                    "evidence": f"observed {len(counts)}x with 1 action (non-read side effect)",
-                    "recommendation": f"Verify idempotency & rollback safety before setting safe_auto=True in '{st}'.",
+                    "evidence": f"observed {len(counts)}x with 1 non-idempotent/unknown action",
+                    "recommendation": f"Keep '{st}' manual unless idempotency and safety are verified.",
                 })
 
-    # 2. Repeated error codes => add proactive probe or recovery action
+    # 2. Auto-advance self-loops => guard transition
+    for (st, act), cnt in auto_loops.most_common():
+        proposals.append({
+            "kind": "auto_loop_guard",
+            "state": st,
+            "action": act,
+            "evidence": f"auto action '{act}' stayed in '{st}' {cnt}x",
+            "recommendation": f"Ensure '{act}' advances state, returns an error_code, or disables safe_auto.",
+        })
+
+    # 3. Repeated error codes => add proactive probe or recovery action
     for (st, err), cnt in failures.most_common():
         if cnt >= min_error_count:
             proposals.append({
@@ -146,7 +182,7 @@ def analyze_trace(
                 "recommendation": f"Add pre-check or deterministic recovery branch for '{err}' in '{st}'.",
             })
 
-    # 3. Verbose responses => compress payload (tunable UTF-8 bytes guideline)
+    # 4. Verbose responses => compress payload (tunable UTF-8 bytes guideline)
     for st, sizes in bytes_by_state.items():
         avg_b = sum(sizes) / len(sizes)
         if avg_b > bytes_threshold:
@@ -157,7 +193,7 @@ def analyze_trace(
                 "recommendation": f"Trim redundant fields / descriptions in '{st}' or drop verbose facts.",
             })
 
-    # 4. Invalid action attempts => tighten description or state guard
+    # 5. Invalid action attempts => tighten description or state guard
     for (st, act), cnt in invalid_actions.most_common():
         proposals.append({
             "kind": "guard_invalid_action",
@@ -170,6 +206,9 @@ def analyze_trace(
     return {
         "events_analyzed": len(events),
         "unique_transitions": len(transitions),
+        "unverified_effects": unverified_effects,
+        "dry_run_count": dry_run_count,
+        "auto_loop_count": sum(auto_loops.values()),
         "min_error_count": min_error_count,
         "bytes_threshold": bytes_threshold,
         "proposal_count": len(proposals),
@@ -183,6 +222,7 @@ def compare_stages(reports: List[RunReport]) -> Dict[str, Any]:
     base = reports[0]
     candidate = reports[-1]
     verify_delta = round(candidate.verify_rate - base.verify_rate, 3)
+    fp_delta = candidate.false_positives - base.false_positives
     return {
         "stages": [
             {
@@ -198,7 +238,8 @@ def compare_stages(reports: List[RunReport]) -> Dict[str, Any]:
                 "approx_tokens": r.total_output_tokens,
                 "avg_tokens_per_task": round(r.avg_tokens_per_task, 1),
                 "avg_candidates": round(r.avg_candidates_per_turn, 2),
-                "actual_search_space": r.search_space,
+                "mean_path_space": r.search_space,
+                "median_path_space": r.median_search_space,
                 "errors_caught": r.errors_caught,
             }
             for r in reports
@@ -207,24 +248,31 @@ def compare_stages(reports: List[RunReport]) -> Dict[str, Any]:
             "token_reduction_pct": round((1 - candidate.total_output_tokens / max(1, base.total_output_tokens)) * 100, 1),
             "bytes_reduction_pct": round((1 - candidate.total_output_bytes / max(1, base.total_output_bytes)) * 100, 1),
             "turn_reduction_pct": round((1 - candidate.agent_turns / max(1, base.agent_turns)) * 100, 1),
-            "search_space_ratio": round(base.search_space / max(1, candidate.search_space), 1),
+            "median_search_space_ratio": round(base.median_search_space / max(1.0, candidate.median_search_space), 1),
+            "mean_search_space_ratio": round(base.search_space / max(1.0, candidate.search_space), 1),
             "verify_rate_delta": verify_delta,
             "verify_rate_regression": verify_delta < 0,
+            "false_positive_delta": fp_delta,
+            "false_positive_regression": fp_delta > 0,
         },
     }
 
 
+def _fmt_space(val: float) -> str:
+    return f"{val:,.0f}" if val >= 100 else f"{val:.2f}"
+
+
 def render_markdown_table(reports: List[RunReport]) -> str:
     lines = [
-        "| 阶段 | 成功率 | 验证通过率 | 决策轮数 (均值) | 自动步数 | UTF-8 Bytes | 估算 Tokens | 均值候选 | 实测路径空间 |",
+        "| 阶段 | 成功率 | 验证率 | 决策轮数 (均值) | 自动步数 | UTF-8 Bytes | 估算 Tokens | 均值候选 | 路径空间 (中位/均值) |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in reports:
-        space_str = f"{r.search_space:,.0f}" if r.search_space >= 100 else f"{r.search_space:.2f}"
         lines.append(
             f"| {r.stage} | {r.success_rate*100:.0f}% | {r.verify_rate*100:.0f}% | "
             f"{r.agent_turns} ({r.avg_turns:.1f}) | {r.auto_steps} | {r.total_output_bytes:,} | "
-            f"{r.total_output_tokens:,} | {r.avg_candidates_per_turn:.2f} | {space_str} |"
+            f"{r.total_output_tokens:,} | {r.avg_candidates_per_turn:.2f} | "
+            f"{_fmt_space(r.median_search_space)} / {_fmt_space(r.search_space)} |"
         )
     return "\n".join(lines)
 

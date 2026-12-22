@@ -13,8 +13,8 @@ A minimal, zero-dependency (Python stdlib only) reference framework, runnable ex
 A common mistake is building a verbose JSON intermediate version first — in practice it cuts turns while **inflating** bytes by +19% to +54%. This framework defaults directly to the **compact contract** with three hard invariants:
 
 1. **Always preserve `ed` & `gv`**: even in `compact_output=True`, `ed` (`effect_delivered`) and `gv` (`goal_verified`) are returned, and error keys are unified (`err` in compact mode, `error_code` otherwise).
-2. **`dry-run` never fake-verifies**: `TransitionResult(dry_run=True)` forces `goal_verified=False` and leaves `done=False`.
-3. **Side-effect-guarded `auto_advance`**: actions declare `read` / `write` / `destructive`. Destructive actions (including `rollback` without a safe generic primitive) are **hard-blocked from auto-execution**.
+2. **`dry-run` never fake-verifies or mutates state**: both `TransitionResult(dry_run=True)` and `TaskEngine.act(..., params={"dry_run": True})` force `ed=False, gv=False, failed=False` without advancing `task.state`, `facts`, or `attempts`.
+3. **Side-effect & idempotency-guarded `auto_advance`**: actions declare `side_effect` (`read` / `write` / `destructive`) and `idempotent`. Destructive ops and non-idempotent writes (e.g., GUI submit/send) are **hard-blocked from auto-execution**, and `_run_auto_chain()` stops on `dry_run`, `error_code`, `failed`, or fixed-point self-loops.
 
 ---
 
@@ -26,15 +26,15 @@ A common mistake is building a verbose JSON intermediate version first — in pr
 python3 examples/deploy_guard/benchmark.py
 ```
 
-| Stage | Success | Verified | Turns (Avg) | Auto Steps | UTF-8 Bytes | Approx Tokens | Avg Candidates | Actual Path Space |
+| Stage | Success | Verified | Turns (Avg) | Auto Steps | UTF-8 Bytes | Approx Tokens | Avg Candidates | Path Space (Med / Mean) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Stateless CLI | 100% | 100% | 29 (5.8) | 0 | 5,642 | 1,485 | 12.00 | 14,983,834 |
-| Task-Aware CLI (compact + `ed`/`gv`) | 100% | 100% | **7 (1.4)** | **13** | **1,488** | **391** | **1.50** | **1.20** |
+| Stateless CLI | 100% | 100% | 29 (5.8) | 0 | 5,642 | 1,485 | 12.00 | 2,985,984 / 14,983,834 |
+| Task-Aware CLI (compact + `ed`/`gv`) | 100% | 100% | **8 (1.6)** | **12** | **1,672** | **439** | **1.33** | **1.00 / 1.20** |
 
-- Output tokens: **−73.7%** (`1,485 → 391`); UTF-8 bytes: **−73.6%** (`5,642 → 1,488`)
-- Agent turns: **−75.9%** (`29 → 7`), with 13 safe read-only/idempotent auto-advanced steps
+- Output tokens: **−70.4%** (`1,485 → 439`); UTF-8 bytes: **−70.4%** (`5,642 → 1,672`)
+- Agent turns: **−72.4%** (`29 → 8`), with 12 safe read-only/idempotent auto-advanced steps (stops cleanly on `error_code`, `dry_run`, `failed`, or self-loops)
 - Destructive ops (`stop_stale`, `rollback`) stay **manual**
-- `verify_rate_regression: False` (`delta = 0.0`)
+- `verify_rate_regression: False` (`delta = 0.0`), `false_positive_regression: False` (`delta = 0`)
 
 > Note: byte/token metrics cover the **JSON/text control plane only** (UTF-8), not multimodal screenshot tokens. `Actual Path Space` is the mean per-task product of executed branching factors (`Π branch_count_i`) instead of a hardcoded fixed depth.
 
@@ -43,7 +43,7 @@ python3 examples/deploy_guard/benchmark.py
 ## Quick Start
 
 ```bash
-# Run all 8 unit tests & regression gates
+# Run all 9 unit tests & regression gates
 python3 -m unittest discover -s tests -v
 
 # Try the CLI interactively

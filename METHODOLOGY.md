@@ -62,14 +62,15 @@ Promote（合入下一版）
 
 ---
 
-## 四、GUI / 有副作用自动化场景的三项硬边界
+## 四、GUI / 有副作用自动化场景的四项硬边界
 
-1. **`dry-run` vs `execute` 边界**：不少 GUI 或运维工具默认带 `dry-run`，跳过后置校验但仍返回退出码 `0`。框架已在 `TransitionResult` 与 `TaskEngine._apply_transition()` 强制守卫：**`dry_run=True` 时 `goal_verified` / `gv` 强制为 `False`，任务不会被标记完成**。
-2. **只读 vs 副作用 / 破坏性 `safe_auto` 边界**：每个 `ActionSpec` 必须声明 `side_effect`（`read` / `write` / `destructive`）。
+1. **`dry-run` vs `execute` 边界**：`dry_run=True` 时，框架在 `TransitionResult` **和** `TaskEngine.act()` 双层强制 `ed=False`、`gv=False`、`failed=False`，**即使 handler 忘了透传 `dry_run=True` 也生效**；同时**不推进** `task.state`、**不修改** `facts`、**不递增** `attempts`，只记录 `op="dry_run"` trace 事件。
+2. **只读 vs 幂等写入 vs 非幂等写入 / 破坏性 `safe_auto` 边界**：每个 `ActionSpec` 必须声明 `side_effect`（`read` / `write` / `destructive`）与 `idempotent`（默认 `False`；`read` 自动视为 `True`）。
    - `read`（只读探测）：适合 `safe_auto=True`；
-   - `write`（幂等低风险写入）：经测试确认安全后再开启；
-   - `destructive`（删文件、停进程、**无通用安全回滚原语的 `rollback`** 等）：**引擎硬拦截，绝不自动执行**，`analyze_trace()` 也只会输出 `require_explicit_decision`。
-3. **视觉/多模态 Token 边界与可调字节阈值**：
+   - `write` + `idempotent=True`（幂等低风险写入）：经测试确认安全后再开启；
+   - `write` + `idempotent=False`（如 GUI 点击“提交/发送”）及 `destructive`（删文件、停进程、**无通用安全回滚原语的 `rollback`**）：**引擎层硬拦截，绝不自动执行**；`_run_auto_chain()` 遇到 `dry_run`、`error_code`、`failed` 或同态自环（`new_state == prev`）立即停止。
+3. **超时责任归属**：`TaskEngine` 本身不内置线程/信号级强杀超时，**所有外部阻塞 I/O（网络、子进程、UI 探测、锁等待）必须由 handler 或外层调用方强制加超时**，并将超时映射为显式 `error_code`（必要时置 `failed=True`）交回状态机。
+4. **视觉/多模态 Token 边界与可调字节阈值**：
    - 本仓库的 `utf8_bytes` / `approx_tokens` 统计**仅覆盖 JSON 控制面与文本元数据**。在 GUI/截图工作流中，图片/视觉 Token 远高于 JSON，需另行控制截图分辨率、裁剪与按需采集。
    - `bytes_threshold`（默认 `260` UTF-8 bytes）只是**可调参考值**，而非硬上限；携带必要诊断 `facts` 的精简响应在 `290–300 B` 完全合理。
 
@@ -79,7 +80,8 @@ Promote（合入下一版）
 
 - **统一使用 UTF-8 字节**：不要混用 `len(str)` 与 `len(s.encode("utf-8"))`。中文文本下字符数最多会低估 UTF-8 字节数 **3 倍**。
 - **读取与验证调用也要埋点**：`status`、`actions`、`verify`、`discover`、`resume` 都应记录 `bytes`，避免轮询/诊断膨胀变成盲区。
-- **路径搜索空间用实测乘积，不用固定指数**：不同方案每任务决策轮数（`avg_turns`）差异极大，强行套同一个固定深度指数会夸大倍数。请同时汇报 `avg_turns`、`avg_candidates_per_turn` 和每任务实测分支数乘积。
+- **路径空间用实测乘积（中位/均值），不用固定指数**：不同方案每任务决策轮数（`avg_turns`）差异极大，强行套同一个固定深度指数会夸大倍数；而极端长路径（如 `12^7`）又会拉高算术均值，因此请同时汇报 `avg_turns`、`avg_candidates_per_turn` 以及每任务实测分支乘积的**中位数与均值**。
+- **终态失败与观察字段完整度**：终态失败请显式设 `TransitionResult(failed=True)`（`task.failed=True`、紧凑模式带 `fail:true`）；`status()`/`resume()` 保留最近一步 `ed`/`gv`/`err`/`dry`，`verify()` 保留 `ed` 与最新 `gv`。
 
 ---
 

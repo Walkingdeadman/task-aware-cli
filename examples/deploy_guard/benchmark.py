@@ -97,7 +97,7 @@ def run_stateless_baseline() -> RunReport:
         total_output_bytes=total_bytes,
         total_output_tokens=total_tokens,
         avg_candidates_per_turn=float(len(ATOMIC_TOOLS)),
-        avg_actual_search_space=sum(per_task_spaces) / len(per_task_spaces),
+        per_task_search_spaces=per_task_spaces,
         errors_caught=errors_caught,
     )
 
@@ -173,7 +173,7 @@ def run_task_aware() -> tuple[RunReport, dict]:
         total_output_bytes=total_bytes,
         total_output_tokens=total_tokens,
         avg_candidates_per_turn=avg_cands,
-        avg_actual_search_space=sum(per_task_spaces) / len(per_task_spaces),
+        per_task_search_spaces=per_task_spaces,
         errors_caught=errors_caught,
     )
     return rep, learn_report
@@ -192,8 +192,10 @@ def main() -> int:
     print(f"- Output Tokens reduced: **{imp['token_reduction_pct']}%** ({r_base.total_output_tokens:,} → {r_ta.total_output_tokens:,})")
     print(f"- Output UTF-8 Bytes:    **{imp['bytes_reduction_pct']}%** ({r_base.total_output_bytes:,} → {r_ta.total_output_bytes:,})")
     print(f"- Agent Turns reduced:   **{imp['turn_reduction_pct']}%** ({r_base.agent_turns} → {r_ta.agent_turns})")
-    print(f"- Avg path search space: **{imp['search_space_ratio']:,}×** ({r_base.search_space:,} → {r_ta.search_space:,})")
+    print(f"- Median path space:     **{imp['median_search_space_ratio']:,}×** ({r_base.median_search_space:,.0f} → {r_ta.median_search_space:.2f})")
+    print(f"- Mean path space:       **{imp['mean_search_space_ratio']:,}×** ({r_base.search_space:,.1f} → {r_ta.search_space:.2f})")
     print(f"- Verify rate regression: **{imp['verify_rate_regression']}** (delta={imp['verify_rate_delta']})")
+    print(f"- False pos regression:  **{imp['false_positive_regression']}** (delta={imp['false_positive_delta']})")
     print("\n### `task learn` Output (min_error_count=2, bytes_threshold=260)\n")
     print(json.dumps(learn_report, ensure_ascii=False, indent=2))
     return 0

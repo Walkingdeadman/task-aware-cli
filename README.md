@@ -26,18 +26,18 @@
 python3 examples/deploy_guard/benchmark.py
 ```
 
-| 阶段 | 成功率 | 验证通过率 | 决策轮数 (均值) | 自动步数 | UTF-8 Bytes | 估算 Tokens | 均值候选 | 实测路径空间 |
+| 阶段 | 成功率 | 验证率 | 决策轮数 (均值) | 自动步数 | UTF-8 Bytes | 估算 Tokens | 均值候选 | 路径空间 (中位/均值) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 传统无状态 CLI | 100% | 100% | 29 (5.8) | 0 | 5,642 | 1,485 | 12.00 | 14,983,834 |
-| Task-Aware CLI（紧凑契约 + `ed`/`gv`） | 100% | 100% | **7 (1.4)** | **13** | **1,488** | **391** | **1.50** | **1.20** |
+| 传统无状态 CLI | 100% | 100% | 29 (5.8) | 0 | 5,642 | 1,485 | 12.00 | 2,985,984 / 14,983,834 |
+| Task-Aware CLI（紧凑契约 + `ed`/`gv`） | 100% | 100% | **8 (1.6)** | **12** | **1,672** | **439** | **1.33** | **1.00 / 1.20** |
 
 **相比传统无状态 CLI：**
-- 输出 Tokens 降低 **73.7%**（`1,485 → 391`），UTF-8 Bytes 降低 **73.6%**（`5,642 → 1,488`）
-- 决策轮数降低 **75.9%**（`29 → 7`），13 个只读/幂等单分支步骤自动推进
-- **`stop_stale` 与 `rollback` 均标记为 `destructive` 并保持显式人工/AI 决策**（不为了刷低轮数而自动执行破坏性操作）
-- `verify_rate_regression: False`（`delta = 0.0`）
+- 输出 Tokens 降低 **70.4%**（`1,485 → 439`），UTF-8 Bytes 降低 **70.4%**（`5,642 → 1,672`）
+- 决策轮数降低 **72.4%**（`29 → 8`），12 个只读/幂等单分支步骤自动推进（遇 `error_code` / `dry_run` / `failed` / 同态自环立即停下）
+- **`stop_stale` 与 `rollback` 均标记为 `destructive` 并保持显式人工/AI 决策**
+- `verify_rate_regression: False`（`delta = 0.0`），`false_positive_regression: False`（`delta = 0`）
 
-> 注：以上 Token/Bytes 统计**仅覆盖 JSON/文本控制面**（UTF-8 口径），不含多模态截图/视觉 Token。`实测路径空间` 为各场景实际执行路径的分支数乘积均值（`Π branch_count_i`），不再使用跨阶段硬编码固定深度。
+> 注：以上 Token/Bytes 统计**仅覆盖 JSON/文本控制面**（UTF-8 口径），不含多模态截图/视觉 Token。`路径空间` 展示各场景实际执行路径分支乘积（`Π branch_count_i`）的中位数与均值，避免固定深度或极端长路径拉偏。
 
 ---
 
@@ -60,7 +60,7 @@ python3 -m examples.deploy_guard.task_cli resume <TASK_ID>
 python3 -m examples.deploy_guard.task_cli learn --min-errors 2 --bytes-threshold 260
 ```
 
-运行全部单元测试与回归门禁（8 项）：
+运行全部单元测试与回归门禁（9 项）：
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -81,7 +81,7 @@ task-aware-cli/
 │   ├── task_cli.py         # 紧凑契约 Task-Aware CLI
 │   └── benchmark.py        # 一键前后对比脚本
 ├── tests/
-│   └── test_example.py     # 8 项单测与回归门禁
+│   └── test_example.py     # 9 项单测与回归门禁
 ├── prompts/
 │   └── iterate-task-cli.md # 可直接复制给 AI Agent 的迭代 SOP 提示词
 ├── METHODOLOGY.md          # 方法论、GUI/副作用边界、度量口径与实战指南

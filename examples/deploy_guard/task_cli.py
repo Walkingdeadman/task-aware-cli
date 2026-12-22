@@ -185,17 +185,17 @@ def build_engine(store: TaskStore, auto_advance: bool = True) -> TaskEngine:
         if st == "preflight":
             return [ActionSpec("preflight", "Probe config/port", _act_preflight, safe_auto=True, side_effect="read")]
         if st == "config_missing":
-            return [ActionSpec("sync_config", "Sync missing env key", _act_sync_config, safe_auto=True, side_effect="write")]
+            return [ActionSpec("sync_config", "Sync missing env key", _act_sync_config, safe_auto=True, side_effect="write", idempotent=True)]
         if st == "port_conflict":
             return [
                 ActionSpec("stop_stale", "Stop stale PID on 8080", _act_stop_stale, safe_auto=False, side_effect="destructive"),
-                ActionSpec("abort", "Abort without stopping PID", lambda t, p: TransitionResult("aborted", summary="aborted"), side_effect="read"),
+                ActionSpec("abort", "Abort without stopping PID", lambda t, p: TransitionResult("aborted", summary="aborted", failed=True), side_effect="read"),
             ]
         if st == "ready_to_deploy":
-            return [ActionSpec("deploy", "Start version & probe /health", _act_deploy, safe_auto=True, side_effect="write")]
+            return [ActionSpec("deploy", "Start version & probe /health", _act_deploy, safe_auto=True, side_effect="write", idempotent=True)]
         if st == "unhealthy_schema":
             return [
-                ActionSpec("migrate", "Migrate & re-probe", _act_migrate_and_reprobe, safe_auto=False, side_effect="write"),
+                ActionSpec("migrate", "Migrate & re-probe", _act_migrate_and_reprobe, safe_auto=False, side_effect="write", idempotent=True),
                 ActionSpec("rollback", "Rollback to prev version", _act_rollback_and_verify, safe_auto=False, side_effect="destructive"),
             ]
         if st == "unhealthy_crash":
