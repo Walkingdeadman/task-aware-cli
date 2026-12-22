@@ -27,3 +27,10 @@ python3 -m examples.deploy_guard.task_cli create --scenario clean_deploy --dry-r
 | 目标已经独立确认 | 直接 `verify(tid)`。验证器可以从 `task.pending_action or task.accepted_action` 取意图，核对主体、目标和收据 |
 
 仅由可信适配器执行对账。传入经核实、可公开记录的证据引用，勿把任意模型文本当作下游证明。ID 不符或证据为空均拒绝。查询无记录可能源于索引延迟，不足以证明从未受理。
+
+## 判定准确率
+
+- 紧凑响应 `ok` 等同于任务的 `done`。宿主命令执行成功请另用 `exec_ok`。写入前必须在处理器中复查目标身份、最新授权和观测，条件不符应停止并返回错误码。
+- `success_rate` 统计流程宣称成功的比例，`verify_rate` 统计独立核实的正例占全部场景的比例。对外同时给出 **verification_accuracy**、误放行和意外写入次数。准确率计入正确拦截的负例。
+- `verified` 应排除假成功，`false_positives` 按场景计数。正确正例数不超过预期正例数，总正确数不超过场景数减假成功数，避免重复扣除。汇总计数不能还原重叠事件，发布前应逐例配对。
+- `approx_tokens` 对中文请传原文。整数入口只按以 ASCII 为主的字节估算。实际模型花费须使用真实用量。

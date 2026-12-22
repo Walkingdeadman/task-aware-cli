@@ -1050,7 +1050,7 @@ class TaskEngine:
             "op": "actions",
             "task_id": task_id,
             "state": task.state,
-            "branch_count": len(specs),
+            **self._next_trace_meta(task, specs=specs),
             "bytes": utf8_bytes(view),
         }
         if spec_err is not None:

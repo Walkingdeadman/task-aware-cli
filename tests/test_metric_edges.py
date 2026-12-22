@@ -339,3 +339,36 @@ class MetricEdgeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VerificationScoreTests(unittest.TestCase):
+    def test_false_success_cannot_score_full_or_be_deducted_twice(self):
+        def report(verified, fp, neg):
+            return RunReport("trial", 3, 3, verified, 3, 3, 0, 10, 3, 1.0,
+                             expected_negatives=neg, false_positives=fp)
+        for neg in (0, 1):
+            for verified in (2, 3):
+                r = report(verified, 1, neg)
+                self.assertEqual(r.verification_accuracy, 2/3)
+                comp = compare_stages([report(3, 0, 0), r])
+                self.assertTrue(comp["improvement_vs_baseline"]["accuracy_regression"])
+        with self.assertRaises(ValueError):
+            report(2, 4, 0)
+
+    def test_missing_verification_is_scoped_to_each_write_task(self):
+        event = dict(op="act", side_effect="write", effect_delivered=True, goal_verified=False,
+                     action="send", task_id="a")
+        def proposals(*events):
+            return [p for p in analyze_trace(list(events))["proposals"] if p["kind"] == "add_independent_verify"]
+        self.assertEqual(len(proposals(event, dict(op="verify", task_id="b"))), 1)
+        self.assertEqual(proposals(event, dict(op="verify", task_id="a")), [])
+        self.assertEqual(proposals(dict(event, side_effect="read")), [])
+
+    def test_describe_does_not_create_phantom_risk_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = TaskEngine(TaskStore(tmp), "wait", lambda t: [
+                ActionSpec("read", "", lambda t, p: TransitionResult("done"), side_effect="read")],
+                lambda t: (False, "", {}))
+            tid = engine.create("check")["id"]
+            engine.actions(tid, describe=True)
+            self.assertNotIn("require_explicit_decision", [p["kind"] for p in engine.learn()["proposals"]])

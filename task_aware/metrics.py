@@ -11,6 +11,7 @@ from typing import Any, Dict, List
 def approx_tokens(text_or_bytes: str | int) -> int:
     """Rough tokenizer-independent estimate for JSON/text control-plane payloads.
 
+    Pass text for CJK. An integer is a byte count for ASCII-heavy estimates only.
     NOTE: Does NOT cover screenshot/image/audio tokens in multimodal workflows.
     """
     if isinstance(text_or_bytes, int):
@@ -174,6 +175,8 @@ class RunReport:
             for val in self.per_task_search_spaces:
                 if isinstance(val, bool) or not isinstance(val, int) or val < 0:
                     raise ValueError(f"per_task_search_spaces entries must be non-negative integers, got {val!r}")
+        if self.false_positives > self.scenarios:
+            raise ValueError("false_positives exceeds scenarios")
         if self.verified > self.scenarios:
             raise ValueError(f"verified ({self.verified}) exceeds scenarios ({self.scenarios})")
         if self.expected_negatives > self.scenarios:
@@ -216,18 +219,17 @@ class RunReport:
 
     @property
     def correct_outcomes(self) -> int:
-        if self.unexpected_writes > 0:
-            max_blocked = max(0, self.expected_negatives - 1)
-            return self.verified + min(self.correctly_blocked, max_blocked)
-        return self.verified + self.correctly_blocked
+        # verified normally excludes false claims. Bound overlapping counters
+        # without penalizing a false positive twice when already excluded.
+        positives = min(self.verified, self.scenarios - self.expected_negatives)
+        blocked = min(self.correctly_blocked, max(0, self.expected_negatives - int(self.unexpected_writes > 0)))
+        return min(positives + blocked, self.scenarios - self.false_positives)
 
     @property
     def verification_accuracy(self) -> float:
         if not self.scenarios:
             return 0.0
-        if self.expected_negatives > 0:
-            return self.correct_outcomes / self.scenarios
-        return self.verify_rate
+        return self.correct_outcomes / self.scenarios
 
     @property
     def avg_turns(self) -> float:
@@ -306,6 +308,7 @@ def analyze_trace(
     stalled_states = Counter()
     auto_loops = Counter()
     unverified_effects = 0
+    unchecked = defaultdict(set)
     dry_run_count = 0
     poll_count = 0
     poll_bytes = 0
@@ -313,6 +316,9 @@ def analyze_trace(
 
     for ev in events:
         op = ev.get("op")
+        tid = ev.get("task_id")
+        if op == "verify" or (op == "act" and ev.get("goal_verified")):
+            unchecked.pop(tid, None)
         if op == "dry_run":
             dry_run_count += 1
         elif op == "act":
@@ -320,6 +326,8 @@ def analyze_trace(
             transitions[key] += 1
             if ev.get("effect_delivered") and not ev.get("goal_verified"):
                 unverified_effects += 1
+                if ev.get("side_effect") in ("write", "destructive"):
+                    unchecked[tid].add(key[:2])
             if ev.get("auto") and ev.get("from") == ev.get("to") and not ev.get("progressed"):
                 auto_loops[(ev.get("from", "?"), ev.get("action", "?"))] += 1
             if ev.get("error_code"):
@@ -384,6 +392,13 @@ def analyze_trace(
                 stalled_states[(st, ev["auto_stop_reason"])] += 1
 
     proposals: List[Dict[str, Any]] = []
+
+    for (st, action), count in Counter(k for group in unchecked.values() for k in group).most_common():
+        proposals.append({
+            "kind": "add_independent_verify", "state": st, "action": action,
+            "evidence": f"{count} task(s) without a subsequent verification",
+            "recommendation": "Check the downstream effect before claiming success or retrying.",
+        })
 
     # 1. Single-branch states => skip already-auto or stalled states; distinguish side effects!
     stalled_state_names = {st for (st, _reason) in stalled_states}
@@ -640,8 +655,8 @@ def compare_stages(reports: List[RunReport], *, include_adjacent: bool = False) 
         verify_delta: float | None = round(
             (candidate.verified / candidate.scenarios) - (base.verified / base.scenarios), 6
         )
-        base_ok = base.correct_outcomes if base.expected_negatives > 0 else base.verified
-        cand_ok = candidate.correct_outcomes if candidate.expected_negatives > 0 else candidate.verified
+        base_ok = base.correct_outcomes
+        cand_ok = candidate.correct_outcomes
         accuracy_regressed = cand_ok * base.scenarios < base_ok * candidate.scenarios
         accuracy_delta: float | None = round(
             (cand_ok / candidate.scenarios) - (base_ok / base.scenarios), 6
@@ -749,13 +764,13 @@ def _fmt_space(val: float | str) -> str:
 
 def render_markdown_table(reports: List[RunReport]) -> str:
     lines = [
-        "| 阶段 | 成功率 | 验证率 | 决策轮数 (均值) | 自动步数 | UTF-8 Bytes | 估算 Tokens | 均值候选 | 路径空间 (中位/均值) |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| 阶段 | 流程成功率 | 验证率 | 判定准确率 | 决策轮数 (均值) | 自动步数 | UTF-8 Bytes | 估算 Tokens | 均值候选 | 路径空间 (中位/均值) |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in reports:
         lines.append(
             f"| {r.stage} | {r.success_rate*100:.0f}% | {r.verify_rate*100:.0f}% | "
-            f"{r.agent_turns} ({r.avg_turns:.1f}) | {r.auto_steps} | {r.total_output_bytes:,} | "
+            f"{r.verification_accuracy*100:.1f}% | {r.agent_turns} ({r.avg_turns:.1f}) | {r.auto_steps} | {r.total_output_bytes:,} | "
             f"{r.total_output_tokens:,} | {r.avg_candidates_per_turn:.2f} | "
             f"{_fmt_space(r.median_search_space)} / {_fmt_space(r.search_space)} |"
         )
