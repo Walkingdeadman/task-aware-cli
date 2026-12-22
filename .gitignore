@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Task runtime state & traces (do not commit ephemeral runs)
+.task_state/
+*.trace.jsonl
+*.tmp
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
