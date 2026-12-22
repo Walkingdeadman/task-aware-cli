@@ -117,6 +117,22 @@ def _is_contradictory_result(res: TransitionResult) -> bool:
     return res.goal_verified and (res.failed or bool(res.error_code) or res.outcome_unknown)
 
 
+def _is_valid_state_name(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _is_valid_action_id(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(value.strip())
+        and value == value.strip()
+        and not any(ord(c) < 32 for c in value)
+    )
+
+
+_NOTABLE_AUTO_STOPS = ("dry_run", "error", "not_delivered", "no_progress_cycle", "budget_exhausted")
+
+
 @dataclass
 class TaskState:
     task_id: str
@@ -214,20 +230,34 @@ class TaskStore:
             return None
         return self.root / f"{safe}.json"
 
+    def _parse_snapshot(self, path: Path, task_id: str, *, allow_mismatch: bool = False) -> Optional[Dict[str, Any]]:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"corrupt snapshot for {task_id!r}: {path.name}") from exc
+        if not isinstance(data, dict):
+            raise ValueError(f"corrupt snapshot for {task_id!r}: {path.name}")
+        stored_id = data.get("task_id")
+        if stored_id != task_id:
+            if allow_mismatch and isinstance(stored_id, str):
+                return None
+            raise ValueError(f"task_id collision: requested {task_id!r}, stored {stored_id!r}")
+        if (
+            not _is_valid_state_name(data.get("state"))
+            or not isinstance(data.get("goal"), str)
+            or (data.get("pending_action") is not None and not isinstance(data.get("pending_action"), dict))
+        ):
+            raise ValueError(f"corrupt snapshot for {task_id!r}: {path.name}")
+        return data
+
     def _read_snapshot(self, task_id: str) -> Optional[Dict[str, Any]]:
         hashed = self._task_path(task_id)
         if hashed.exists():
-            data = json.loads(hashed.read_text(encoding="utf-8"))
-            if data.get("task_id") != task_id:
-                raise ValueError(f"task_id collision: requested {task_id!r}, stored {data.get('task_id')!r}")
-            return data
+            # Never fall back to legacy when the primary snapshot exists or is corrupt.
+            return self._parse_snapshot(hashed, task_id)
         legacy = self._legacy_path(task_id)
         if legacy is not None and legacy.exists():
-            data = json.loads(legacy.read_text(encoding="utf-8"))
-            if data.get("task_id") == task_id:
-                return data
-            # Legacy filename belongs to a different ID; leave it untouched.
-            return None
+            return self._parse_snapshot(legacy, task_id, allow_mismatch=True)
         return None
 
     def exists(self, task_id: str) -> bool:
@@ -314,6 +344,8 @@ class TaskEngine:
         history_limit: Optional[int] = None,
     ):
         self.store = store
+        if not _is_valid_state_name(initial_state):
+            raise ValueError("initial_state must be a non-empty string")
         self.initial_state = initial_state
         self.actions_for_state = actions_for_state
         self.verifier = verifier
@@ -349,10 +381,14 @@ class TaskEngine:
         if task.done or task.failed or task.pending_action is not None:
             # When terminal or write outcome is unknown, do NOT expose actions.
             return [], None
+        if not _is_valid_state_name(task.state):
+            return [], ("INVALID_STATE", f"invalid state name {task.state!r}")
         specs = self.actions_for_state(task)
         seen = set()
         for s in specs:
-            if not isinstance(s.id, str) or not s.id.strip():
+            if not isinstance(s, ActionSpec):
+                return [], ("INVALID_ACTION_SPEC", f"invalid action spec in '{task.state}'")
+            if not _is_valid_action_id(s.id):
                 return [], ("INVALID_ACTION_SPEC", f"invalid action id {s.id!r} in '{task.state}'")
             if s.id in seen:
                 return [], ("AMBIGUOUS_ACTION_ID", f"duplicate action id '{s.id}' in '{task.state}'")
@@ -373,8 +409,9 @@ class TaskEngine:
         auto_steps: Optional[List[str]] = None,
         *,
         preserve_pending_ed: bool = False,
+        _inspected: Optional[Tuple[List[ActionSpec], Optional[Tuple[str, str]]]] = None,
     ) -> Dict[str, Any]:
-        specs, spec_err = self._inspect_specs(task)
+        specs, spec_err = _inspected if _inspected is not None else self._inspect_specs(task)
         view_facts = self.fact_projector(task) if self.fact_projector is not None else task.facts
         if self.compact_output:
             out: Dict[str, Any] = {
@@ -487,8 +524,17 @@ class TaskEngine:
             out["error_code"] = flags["error_code"]
         return out
 
-    def _next_trace_meta(self, task: TaskState) -> Dict[str, Any]:
-        next_specs = self._available_specs(task)
+    def _auto_stop_extra(self, stop_reason: Optional[str], *, has_err: bool = False, has_dry: bool = False) -> Dict[str, Any]:
+        if stop_reason not in _NOTABLE_AUTO_STOPS:
+            return {}
+        if stop_reason == "dry_run" and has_dry:
+            return {}
+        if stop_reason != "dry_run" and has_err:
+            return {}
+        return {"auto_stop": stop_reason} if self.compact_output else {"auto_stop_reason": stop_reason}
+
+    def _next_trace_meta(self, task: TaskState, specs: Optional[List[ActionSpec]] = None) -> Dict[str, Any]:
+        next_specs = self._available_specs(task) if specs is None else specs
         view_facts = self.fact_projector(task) if self.fact_projector is not None else task.facts
         return {
             "branch_count": len(next_specs),
@@ -569,9 +615,15 @@ class TaskEngine:
         if not auto_steps:  # Every completed transition already committed its own snapshot.
             self.store.save(task)
 
-        flags = preview_flags if preview_flags is not None else self._persisted_flags(task)
-        extra = self._flags_extra(flags) if flags is not None else None
-        view = self._view(task, extra=extra, auto_steps=auto_steps)
+        flags = preview_flags if (preview_flags is not None and not auto_steps) else self._persisted_flags(task)
+        extra = self._flags_extra(flags) if flags is not None else {}
+        extra.update(self._auto_stop_extra(
+            stop_reason,
+            has_err=bool(extra.get("err") or extra.get("error_code")),
+            has_dry=bool(extra.get("dry") or extra.get("dry_run")),
+        ))
+        inspected = self._inspect_specs(task)
+        view = self._view(task, extra=extra or None, auto_steps=auto_steps, _inspected=inspected)
 
         ev: Dict[str, Any] = {
             "op": "create",
@@ -579,7 +631,7 @@ class TaskEngine:
             "state": task.state,
             "auto_steps": len(auto_steps),
             "bytes": utf8_bytes(view),
-            **self._next_trace_meta(task),
+            **self._next_trace_meta(task, specs=inspected[0]),
         }
         if stop_reason:
             ev["auto_stop_reason"] = stop_reason
@@ -614,7 +666,7 @@ class TaskEngine:
             if writing:
                 task.pending_action = None
                 self.store.save(task)
-        elif not _is_contradictory_result(res) and not res.outcome_unknown:
+        elif _is_valid_state_name(res.new_state) and not _is_contradictory_result(res) and not res.outcome_unknown:
             task.facts, task.scenario, task.obs = snapshot.facts, snapshot.scenario, snapshot.obs
         return res
 
@@ -658,13 +710,15 @@ class TaskEngine:
                 }
                 stop_reason = "dry_run"
                 break
-            self._apply_transition(task, spec, res, auto=True)
+            trace_ev = self._apply_transition(task, spec, res, auto=True)
             self.store.save(task)
+            if trace_ev is not None:
+                self.store.log_trace(trace_ev)
             executed.append(spec.id)
             if task.done or task.failed:
                 stop_reason = "terminal"
                 break
-            if _is_contradictory_result(res) or res.outcome_unknown:
+            if not _is_valid_state_name(res.new_state) or _is_contradictory_result(res) or res.outcome_unknown:
                 stop_reason = "error"
                 break
             if res.error_code or res.failed:
@@ -691,9 +745,9 @@ class TaskEngine:
         spec: ActionSpec,
         res: TransitionResult,
         auto: bool = False,
-    ) -> None:
+    ) -> Dict[str, Any]:
         if res.dry_run:
-            self.store.log_trace({
+            return {
                 "op": "dry_run",
                 "task_id": task.task_id,
                 "from": task.state,
@@ -703,10 +757,49 @@ class TaskEngine:
                 "side_effect": spec.side_effect,
                 "effect_delivered": False,
                 "goal_verified": False,
-            })
-            return
+            }
 
         prev = task.state
+        if not _is_valid_state_name(res.new_state):
+            task.attempts += 1
+            task.last_effect_delivered = False
+            task.goal_verified = False
+            task.done = False
+            task.last_error_code = "INVALID_STATE"
+            task.last_dry_run = False
+            task.history.append({
+                "step": task.attempts,
+                "from": prev,
+                "action": spec.id,
+                "to": prev,
+                "auto": auto,
+                "side_effect": spec.side_effect,
+                "dry_run": False,
+                "effect_delivered": False,
+                "goal_verified": False,
+                "failed": False,
+                "progressed": False,
+                "error_code": "INVALID_STATE",
+                "summary": "invalid transition target state",
+            })
+            if self.history_limit is not None:
+                del task.history[:-self.history_limit]
+            return {
+                "op": "act",
+                "task_id": task.task_id,
+                "from": prev,
+                "action": spec.id,
+                "to": prev,
+                "auto": auto,
+                "side_effect": spec.side_effect,
+                "dry_run": False,
+                "effect_delivered": False,
+                "goal_verified": False,
+                "failed": False,
+                "progressed": False,
+                "error_code": "INVALID_STATE",
+            }
+
         if _is_contradictory_result(res):
             task.attempts += 1
             task.last_effect_delivered = False
@@ -731,7 +824,7 @@ class TaskEngine:
             })
             if self.history_limit is not None:
                 del task.history[:-self.history_limit]
-            self.store.log_trace({
+            return {
                 "op": "act",
                 "task_id": task.task_id,
                 "from": prev,
@@ -745,8 +838,7 @@ class TaskEngine:
                 "failed": False,
                 "progressed": False,
                 "error_code": "CONTRADICTORY_RESULT",
-            })
-            return
+            }
 
         if res.outcome_unknown:
             err_code = res.error_code or "PENDING_OUTCOME_UNKNOWN"
@@ -774,7 +866,7 @@ class TaskEngine:
             })
             if self.history_limit is not None:
                 del task.history[:-self.history_limit]
-            self.store.log_trace({
+            return {
                 "op": "act",
                 "task_id": task.task_id,
                 "from": prev,
@@ -789,8 +881,7 @@ class TaskEngine:
                 "progressed": False,
                 "outcome_unknown": True,
                 "error_code": err_code,
-            })
-            return
+            }
 
         task.state = res.new_state
         task.attempts += 1
@@ -826,7 +917,7 @@ class TaskEngine:
         })
         if self.history_limit is not None:
             del task.history[:-self.history_limit]
-        self.store.log_trace({
+        return {
             "op": "act",
             "task_id": task.task_id,
             "from": prev,
@@ -840,7 +931,7 @@ class TaskEngine:
             "failed": bool(res.failed),
             "progressed": res.progress_key is not None,
             "error_code": res.error_code,
-        })
+        }
 
     def status(self, task_id: str) -> Dict[str, Any]:
         task = self.store.load(task_id)
@@ -886,7 +977,15 @@ class TaskEngine:
         self.store.log_trace(trace_ev)
         return view
 
-    def act(self, task_id: str, action_id: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def act(
+        self,
+        task_id: str,
+        action_id: str,
+        params: Optional[Dict[str, Any]] = None,
+        *,
+        expected_state: Optional[str] = None,
+        expected_attempts: Optional[int] = None,
+    ) -> Dict[str, Any]:
         task = self.store.load(task_id)
         # log terminal retries with exact UTF-8 bytes & stable error code.
         if task.done or task.failed:
@@ -921,12 +1020,55 @@ class TaskEngine:
             })
             return view
 
+        if expected_state is not None and not _is_valid_state_name(expected_state):
+            extra = self._err_extra("INVALID_GUARD", "expected_state must be a non-empty string")
+            extra.update(self._delivery_flags(task, rejected=True))
+            view = self._view(task, extra=extra)
+            self.store.log_trace({
+                "op": "reject",
+                "task_id": task_id,
+                "state": task.state,
+                "action": action_id,
+                "error_code": "INVALID_GUARD",
+                "bytes": utf8_bytes(view),
+            })
+            return view
+        if expected_attempts is not None and (type(expected_attempts) is not int or expected_attempts < 0):
+            extra = self._err_extra("INVALID_GUARD", "expected_attempts must be a non-negative integer")
+            extra.update(self._delivery_flags(task, rejected=True))
+            view = self._view(task, extra=extra)
+            self.store.log_trace({
+                "op": "reject",
+                "task_id": task_id,
+                "state": task.state,
+                "action": action_id,
+                "error_code": "INVALID_GUARD",
+                "bytes": utf8_bytes(view),
+            })
+            return view
+        if (
+            (expected_state is not None and task.state != expected_state)
+            or (expected_attempts is not None and task.attempts != expected_attempts)
+        ):
+            extra = self._err_extra("STALE_COMMAND", f"task state/attempt mismatch in '{task.state}'")
+            extra.update(self._delivery_flags(task, rejected=True))
+            view = self._view(task, extra=extra)
+            self.store.log_trace({
+                "op": "reject",
+                "task_id": task_id,
+                "state": task.state,
+                "action": action_id,
+                "error_code": "STALE_COMMAND",
+                "bytes": utf8_bytes(view),
+            })
+            return view
+
         specs, spec_err = self._inspect_specs(task)
         if spec_err is not None:
             err_code, err_msg = spec_err
             extra = self._err_extra(err_code, err_msg)
             extra.update(self._delivery_flags(task, rejected=True))
-            view = self._view(task, extra=extra)
+            view = self._view(task, extra=extra, _inspected=(specs, spec_err))
             self.store.log_trace({
                 "op": "reject",
                 "task_id": task_id,
@@ -947,7 +1089,7 @@ class TaskEngine:
                 err_code = "INVALID_DRY_RUN"
                 extra = self._err_extra(err_code, "dry_run must be a boolean")
             extra.update(self._delivery_flags(task, rejected=True))
-            view = self._view(task, extra=extra)
+            view = self._view(task, extra=extra, _inspected=(specs, spec_err))
             self.store.log_trace({
                 "op": "reject",
                 "task_id": task_id,
@@ -996,7 +1138,7 @@ class TaskEngine:
                     dry_run=True,
                     failed=False,
                 )
-            self._apply_transition(task, spec, res, auto=False)
+            self.store.log_trace(self._apply_transition(task, spec, res, auto=False))
             preview_flags = {
                 "effect_delivered": False,
                 "goal_verified": False,
@@ -1004,20 +1146,21 @@ class TaskEngine:
                 "error_code": res.error_code,
                 "summary": res.summary,
             }
-            view = self._view(task, extra=self._flags_extra(preview_flags))
+            inspected = self._inspect_specs(task)
+            view = self._view(task, extra=self._flags_extra(preview_flags), _inspected=inspected)
             self.store.log_trace({
                 "op": "resp",
                 "task_id": task_id,
                 "state": task.state,
                 "dry_run": True,
                 "bytes": utf8_bytes(view),
-                **self._next_trace_meta(task),
+                **self._next_trace_meta(task, specs=inspected[0]),
             })
             return view
 
         res = self._execute(task, spec, call_params)
         if res.dry_run:
-            self._apply_transition(task, spec, res, auto=False)
+            self.store.log_trace(self._apply_transition(task, spec, res, auto=False))
             preview_flags = {
                 "effect_delivered": False,
                 "goal_verified": False,
@@ -1025,19 +1168,25 @@ class TaskEngine:
                 "error_code": res.error_code,
                 "summary": res.summary,
             }
-            view = self._view(task, extra=self._flags_extra(preview_flags))
+            inspected = self._inspect_specs(task)
+            view = self._view(task, extra=self._flags_extra(preview_flags), _inspected=inspected)
             self.store.log_trace({
                 "op": "resp",
                 "task_id": task_id,
                 "state": task.state,
                 "dry_run": True,
                 "bytes": utf8_bytes(view),
-                **self._next_trace_meta(task),
+                **self._next_trace_meta(task, specs=inspected[0]),
             })
             return view
 
         # Commit explicit action transition BEFORE entering any follow-up auto_advance probe!
-        if _is_contradictory_result(res):
+        if not _is_valid_state_name(res.new_state):
+            explicit_ed = False
+            explicit_err = "INVALID_STATE"
+            explicit_summary = "invalid transition target state"
+            preserve_pending_ed = False
+        elif _is_contradictory_result(res):
             explicit_ed = False
             explicit_err = "CONTRADICTORY_RESULT"
             explicit_summary = "contradictory transition result"
@@ -1052,8 +1201,9 @@ class TaskEngine:
             explicit_err = res.error_code
             explicit_summary = res.summary
             preserve_pending_ed = False
-        self._apply_transition(task, spec, res, auto=False)
+        act_trace = self._apply_transition(task, spec, res, auto=False)
         self.store.save(task)
+        self.store.log_trace(act_trace)
 
         # stop auto-advance if explicit request errored or failed;
         # and ALWAYS keep explicit request's `ed` and `err` intact in the response!
@@ -1069,11 +1219,15 @@ class TaskEngine:
             "error_code": explicit_err,
             "summary": explicit_summary,
         }
+        extra = self._flags_extra(resp_flags)
+        extra.update(self._auto_stop_extra(stop_reason, has_err=bool(explicit_err), has_dry=False))
+        inspected = self._inspect_specs(task)
         view = self._view(
             task,
-            extra=self._flags_extra(resp_flags),
+            extra=extra,
             auto_steps=auto_steps,
             preserve_pending_ed=preserve_pending_ed,
+            _inspected=inspected,
         )
 
         ev = {
@@ -1082,7 +1236,7 @@ class TaskEngine:
             "state": task.state,
             "auto_steps": len(auto_steps),
             "bytes": utf8_bytes(view),
-            **self._next_trace_meta(task),
+            **self._next_trace_meta(task, specs=inspected[0]),
         }
         if stop_reason:
             ev["auto_stop_reason"] = stop_reason
@@ -1155,6 +1309,99 @@ class TaskEngine:
         if not ok and (err_code or task.last_error_code):
             v_ev["error_code"] = err_code or task.last_error_code
         self.store.log_trace(v_ev)
+        return view
+
+    def reconcile_pending(
+        self,
+        task_id: str,
+        intent_id: str,
+        *,
+        not_accepted: bool = False,
+        evidence: str = "",
+    ) -> Dict[str, Any]:
+        """Clear a pending write lock only with matching intent ID and explicit not-accepted evidence."""
+        if not isinstance(not_accepted, bool):
+            raise TypeError("not_accepted must be a boolean")
+        task = self.store.load(task_id)
+        pending = task.pending_action
+        if pending is None:
+            extra = self._err_extra("NO_PENDING_ACTION", "no pending write to reconcile")
+            extra.update(self._delivery_flags(task, rejected=True))
+            view = self._view(task, extra=extra)
+            self.store.log_trace({
+                "op": "reject",
+                "task_id": task_id,
+                "state": task.state,
+                "action": "reconcile_pending",
+                "error_code": "NO_PENDING_ACTION",
+                "bytes": utf8_bytes(view),
+            })
+            return view
+        if not isinstance(intent_id, str) or not intent_id.strip() or pending.get("id") != intent_id:
+            view = self._view(task, extra=self._err_extra(
+                "PENDING_INTENT_MISMATCH",
+                "intent_id does not match pending write",
+            ))
+            self.store.log_trace({
+                "op": "reject",
+                "task_id": task_id,
+                "state": task.state,
+                "action": "reconcile_pending",
+                "error_code": "PENDING_INTENT_MISMATCH",
+                "bytes": utf8_bytes(view),
+            })
+            return view
+        if not not_accepted or not isinstance(evidence, str) or not evidence.strip():
+            view = self._view(task, extra=self._err_extra(
+                "INSUFFICIENT_EVIDENCE",
+                "authoritative not_accepted evidence is required to unlock pending write",
+            ))
+            self.store.log_trace({
+                "op": "reject",
+                "task_id": task_id,
+                "state": task.state,
+                "action": "reconcile_pending",
+                "error_code": "INSUFFICIENT_EVIDENCE",
+                "bytes": utf8_bytes(view),
+            })
+            return view
+
+        cleared_action = pending.get("action")
+        task.pending_action = None
+        task.last_effect_delivered = False
+        task.goal_verified = False
+        task.done = False
+        task.last_error_code = None
+        task.last_dry_run = False
+        task.history.append({
+            "step": task.attempts,
+            "from": task.state,
+            "action": cleared_action,
+            "to": task.state,
+            "auto": False,
+            "side_effect": pending.get("side_effect"),
+            "dry_run": False,
+            "effect_delivered": False,
+            "goal_verified": False,
+            "failed": False,
+            "progressed": False,
+            "reconciled": "not_accepted",
+            "intent_id": intent_id,
+            "summary": evidence.strip(),
+        })
+        if self.history_limit is not None:
+            del task.history[:-self.history_limit]
+        self.store.save(task)
+        view = self._view(task, extra={"msg": "pending intent cleared: downstream not accepted"})
+        self.store.log_trace({
+            "op": "reconcile_pending",
+            "task_id": task_id,
+            "state": task.state,
+            "action": cleared_action,
+            "intent_id": intent_id,
+            "outcome": "not_accepted",
+            "bytes": utf8_bytes(view),
+        })
         return view
 
     def resume(self, task_id: str) -> Dict[str, Any]:

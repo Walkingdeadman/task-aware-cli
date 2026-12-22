@@ -379,6 +379,361 @@ class ActionContractTests(unittest.TestCase):
         create_ev = [ev for ev in self.store.read_trace() if ev.get("op") == "create"][-1]
         self.assertEqual(create_ev["next_action_ids"], ["inspect", "remove"])
 
+    # ── C03: Risk drift across resume ──────────────────────────────────────
+
+    def test_c03_action_risk_drift_from_read_to_destructive_rechecked(self) -> None:
+        phase = ["read"]
+        calls = []
+
+        def op(t, p):
+            calls.append((phase[0], t.pending_action["side_effect"] if t.pending_action else None))
+            return TransitionResult("after", effect_delivered=True)
+
+        def actions(t):
+            if phase[0] == "read":
+                return [ActionSpec("check", "read check", op, side_effect="read", safe_auto=True)]
+            return [ActionSpec("check", "now destructive", op, side_effect="destructive", safe_auto=True)]
+
+        e = TaskEngine(self.store, "screen", actions, self._no_verify, auto_advance=False)
+        e.create("drift", task_id="c03")
+        before = e.actions("c03", describe=True)["acts"][0]
+        self.assertEqual(before["side_effect"], "read")
+        self.assertTrue(before["auto_eligible"])
+        self.assertTrue(before["can_preview"])
+
+        # Same action ID becomes destructive before cold resume.
+        phase[0] = "destructive"
+        fresh = TaskEngine(TaskStore(self.store.root), "screen", actions, self._no_verify, auto_advance=True)
+        resumed = fresh.resume("c03")
+        self.assertEqual(resumed["acts"], ["check"])
+        after = fresh.actions("c03", describe=True)["acts"][0]
+        self.assertEqual(after["side_effect"], "destructive")
+        self.assertFalse(after["auto_eligible"])
+        self.assertFalse(after["can_preview"])
+
+        # Dry run must refuse to invoke the now-destructive handler.
+        preview = fresh.act("c03", "check", {"dry_run": True})
+        self.assertTrue(preview["dry"])
+        self.assertEqual(preview["err"], "DRY_RUN_UNSUPPORTED")
+        self.assertEqual(calls, [])
+
+        # Auto chain on create/next must also refuse auto-execution of destructive action.
+        auto_e = TaskEngine(TaskStore(self.store.root), "screen", actions, self._no_verify, auto_advance=True)
+        v = auto_e.create("drift-auto", task_id="c03-auto")
+        self.assertEqual(v["acts"], ["check"])
+        self.assertEqual(calls, [])
+
+        # Explicit execution persists write-ahead intent with the updated destructive side effect.
+        out = fresh.act("c03", "check")
+        self.assertTrue(out["ed"])
+        self.assertEqual(calls, [("destructive", "destructive")])
+
+    # ── C04: create() auto write A ok, auto read B fails ───────────────────
+
+    def test_c04_create_auto_write_ok_then_auto_read_fail_no_replay(self) -> None:
+        writes = []
+        reads = []
+
+        def actions(t):
+            if t.state == "start":
+                def write_a(s, p):
+                    writes.append(s.pending_action["id"])
+                    return TransitionResult("after_a", effect_delivered=True, summary="A committed")
+                return [ActionSpec("write_a", "idempotent write", write_a, side_effect="write", idempotent=True, safe_auto=True)]
+            if t.state == "after_a":
+                def read_b(s, p):
+                    reads.append(1)
+                    return TransitionResult(
+                        "after_a",
+                        effect_delivered=False,
+                        error_code="PROBE_FAILED",
+                        summary="B probe failed",
+                    )
+                return [ActionSpec("read_b", "probe", read_b, side_effect="read", safe_auto=True)]
+            return []
+
+        e = TaskEngine(self.store, "start", actions, self._no_verify, auto_advance=True)
+        v = e.create("c04", task_id="c04")
+        self.assertEqual(v["auto"], ["write_a", "read_b"])
+        self.assertEqual(v["st"], "after_a")
+        self.assertEqual(v["err"], "PROBE_FAILED")
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(len(reads), 1)
+
+        # Cold restart must not replay write_a; failure stays visible.
+        fresh = TaskEngine(TaskStore(self.store.root), "start", actions, self._no_verify, auto_advance=True)
+        rs = fresh.resume("c04")
+        self.assertEqual(rs["st"], "after_a")
+        self.assertEqual(rs["err"], "PROBE_FAILED")
+        self.assertEqual(rs["acts"], ["read_b"])
+        self.assertEqual(len(writes), 1)
+
+        create_ev = [ev for ev in self.store.read_trace() if ev.get("op") == "create"][-1]
+        self.assertEqual(create_ev["auto_stop_reason"], "error")
+
+    def test_c04_create_auto_write_ok_then_read_raises_does_not_replay_write(self) -> None:
+        writes = []
+
+        def actions(t):
+            if t.state == "start":
+                return [ActionSpec(
+                    "write_a", "write",
+                    lambda s, p: (writes.append(1), TransitionResult("after_a", effect_delivered=True))[1],
+                    side_effect="write", idempotent=True, safe_auto=True,
+                )]
+            if t.state == "after_a":
+                def boom(s, p):
+                    raise RuntimeError("probe exploded")
+                return [ActionSpec("read_b", "probe", boom, side_effect="read", safe_auto=True)]
+            return []
+
+        e = TaskEngine(self.store, "start", actions, self._no_verify, auto_advance=True)
+        with self.assertRaises(RuntimeError):
+            e.create("c04-exc", task_id="c04-exc")
+        self.assertEqual(len(writes), 1)
+
+        fresh = TaskEngine(TaskStore(self.store.root), "start", actions, self._no_verify, auto_advance=False)
+        rs = fresh.resume("c04-exc")
+        self.assertEqual(rs["st"], "after_a")
+        self.assertTrue(rs["ed"])
+        self.assertEqual(len(writes), 1)
+
+    # ── C05: Explicit request + auto dry_run stop + resume ─────────────────
+
+    def test_c05_explicit_act_then_auto_dry_run_preserves_both_and_resume(self) -> None:
+        def actions(t):
+            if t.state == "start":
+                return [ActionSpec(
+                    "submit", "write",
+                    lambda s, p: TransitionResult("probe", effect_delivered=True, summary="submitted"),
+                    side_effect="write",
+                )]
+            if t.state == "probe":
+                return [ActionSpec(
+                    "check", "auto probe",
+                    lambda s, p: (
+                        s.facts.__setitem__("leaked", True),
+                        TransitionResult("advanced", dry_run=True, summary="preview only", error_code="DRY_STOP"),
+                    )[1],
+                    side_effect="read", safe_auto=True,
+                )]
+            return []
+
+        e = TaskEngine(self.store, "start", actions, self._no_verify, auto_advance=True)
+        e.create("c05", task_id="c05")
+        out = e.act("c05", "submit")
+
+        # Explicit result and auto stop reason are both preserved.
+        self.assertTrue(out["ed"])
+        self.assertFalse(out["gv"])
+        self.assertNotIn("err", out)
+        self.assertEqual(out["auto_stop"], "dry_run")
+        self.assertEqual(out["st"], "probe")
+        self.assertNotIn("leaked", self.store.load("c05").facts)
+
+        rs = e.resume("c05")
+        self.assertEqual(rs["st"], "probe")
+        self.assertTrue(rs["ed"])
+        self.assertEqual(rs["acts"], ["check"])
+        self.assertNotIn("leaked", rs.get("facts", {}))
+
+        resp_ev = [ev for ev in self.store.read_trace() if ev.get("op") == "resp"][-1]
+        self.assertEqual(resp_ev["auto_stop_reason"], "dry_run")
+
+        # Verbose mode preserves the same semantics.
+        ve = TaskEngine(self.store, "start", actions, self._no_verify, auto_advance=True, compact_output=False)
+        ve.create("c05-v", task_id="c05-v")
+        vout = ve.act("c05-v", "submit")
+        self.assertTrue(vout["effect_delivered"])
+        self.assertNotIn("error_code", vout)
+        self.assertEqual(vout["auto_stop_reason"], "dry_run")
+        self.assertEqual(vout["state"], "probe")
+
+    def test_c05_create_auto_write_then_dry_run_keeps_committed_ed(self) -> None:
+        def actions(t):
+            if t.state == "start":
+                return [ActionSpec(
+                    "write_a", "write",
+                    lambda s, p: TransitionResult("probe", effect_delivered=True),
+                    side_effect="write", idempotent=True, safe_auto=True,
+                )]
+            return [ActionSpec(
+                "check", "preview",
+                lambda s, p: TransitionResult("advanced", dry_run=True),
+                side_effect="read", safe_auto=True,
+            )]
+
+        e = TaskEngine(self.store, "start", actions, self._no_verify, auto_advance=True)
+        v = e.create("c05-create", task_id="c05-create")
+        self.assertEqual(v["auto"], ["write_a"])
+        self.assertTrue(v["ed"])
+        self.assertEqual(v["auto_stop"], "dry_run")
+        self.assertEqual(v["st"], "probe")
+
+    # ── C06: Empty state name & invalid action declarations ────────────────
+
+    def test_c06_empty_state_and_invalid_action_declarations_rejected_before_calls(self) -> None:
+        calls = []
+
+        for bad_state in ("", "   ", "\n"):
+            with self.assertRaises(ValueError):
+                TaskEngine(self.store, bad_state, lambda t: [], self._no_verify)
+
+        for idx, bad_id in enumerate((" go", "go ", "go\n", "a\x00b", "   ")):
+            with self.subTest(bad_id=bad_id):
+                tid = f"c06-id-{idx}"
+                e = TaskEngine(
+                    self.store,
+                    "screen",
+                    lambda t, aid=bad_id: [ActionSpec(aid, "bad", lambda s, p: (calls.append(1), TransitionResult("end"))[1], safe_auto=True)],
+                    self._no_verify,
+                    auto_advance=True,
+                )
+                v = e.create("bad", task_id=tid)
+                self.assertEqual(v["acts"], [])
+                self.assertEqual(v["err"], "INVALID_ACTION_SPEC")
+                a = e.act(tid, bad_id)
+                self.assertEqual(a["err"], "INVALID_ACTION_SPEC")
+
+        # Non-ActionSpec entry in list rejected cleanly.
+        e_ns = TaskEngine(self.store, "screen", lambda t: ["not-a-spec"], self._no_verify, auto_advance=True)  # type: ignore[list-item]
+        v_ns = e_ns.create("bad-spec", task_id="c06-nonspec")
+        self.assertEqual(v_ns["err"], "INVALID_ACTION_SPEC")
+        self.assertEqual(v_ns["acts"], [])
+
+        # Blank target state from a handler never corrupts task.state and locks writes.
+        e_st = TaskEngine(
+            self.store,
+            "screen",
+            lambda t: [ActionSpec("go", "write", lambda s, p: (calls.append("w"), TransitionResult("   ", effect_delivered=True, goal_verified=True))[1], side_effect="write")],
+            self._no_verify,
+            auto_advance=False,
+        )
+        e_st.create("bad-target", task_id="c06-target")
+        out = e_st.act("c06-target", "go")
+        self.assertEqual(out["err"], "INVALID_STATE")
+        self.assertEqual(out["st"], "screen")
+        self.assertFalse(out["ok"])
+        self.assertFalse(out["gv"])
+        self.assertFalse(out["ed"])
+        self.assertIsNotNone(self.store.load("c06-target").pending_action)
+        self.assertEqual(calls, ["w"])
+
+    # ── C07: Volatile actions_for_state consistency ────────────────────────
+
+    def test_c07_volatile_actions_view_matches_trace_and_revalidates_on_act(self) -> None:
+        seq = [["first"], ["second"], ["third"]]
+        idx = [0]
+
+        def actions(t):
+            cur = seq[min(idx[0], len(seq) - 1)]
+            idx[0] += 1
+            return [ActionSpec(a, a, lambda s, p, aid=a: TransitionResult("done", goal_verified=True), side_effect="read") for a in cur]
+
+        e = TaskEngine(self.store, "screen", actions, self._no_verify, auto_advance=False)
+        created = e.create("c07", task_id="c07")
+        create_ev = [ev for ev in self.store.read_trace() if ev.get("op") == "create"][-1]
+        self.assertEqual(created["acts"], ["first"])
+        self.assertEqual(create_ev["next_action_ids"], ["first"])
+        self.assertEqual(create_ev["branch_count"], 1)
+
+        # On act(), engine re-evaluates actions_for_state and rejects stale "first".
+        rej = e.act("c07", "first")
+        self.assertEqual(rej["err"], "INVALID_ACTION_FOR_STATE")
+        self.assertEqual(rej["acts"], ["second"])
+
+        # Succeeds when using the current candidate; trace matches the response view.
+        ok = e.act("c07", "third")
+        self.assertTrue(ok["ok"])
+        resp_ev = [ev for ev in self.store.read_trace() if ev.get("op") == "resp"][-1]
+        self.assertEqual(resp_ev["next_action_ids"], ok["acts"])
+
+    # ── C08: Compact vs verbose semantic parity ────────────────────────────
+
+    def test_c08_compact_and_verbose_semantic_parity(self) -> None:
+        def run_flow(compact: bool):
+            with tempfile.TemporaryDirectory() as tmp:
+                store = TaskStore(tmp)
+                verified = [False]
+                mode = ["normal"]
+
+                def actions(t):
+                    if mode[0] == "dup":
+                        return [
+                            ActionSpec("go", "a", lambda s, p: TransitionResult("end"), side_effect="read"),
+                            ActionSpec("go", "b", lambda s, p: TransitionResult("end"), side_effect="write"),
+                        ]
+                    if t.state == "start":
+                        def submit(s, p):
+                            if mode[0] == "unknown":
+                                return TransitionResult("end", effect_delivered=True, outcome_unknown=True, error_code="ACK_TIMEOUT")
+                            if mode[0] == "contra":
+                                return TransitionResult("end", goal_verified=True, failed=True)
+                            return TransitionResult("mid", effect_delivered=True)
+                        return [ActionSpec("submit", "send", submit, side_effect="write")]
+                    return []
+
+                e = TaskEngine(
+                    store,
+                    "start",
+                    actions,
+                    lambda t: (verified[0], "ok" if verified[0] else "wait", {}),
+                    auto_advance=False,
+                    compact_output=compact,
+                )
+
+                def norm(v):
+                    if compact:
+                        return {
+                            "st": v.get("st"),
+                            "ok": v.get("ok"),
+                            "ed": v.get("ed"),
+                            "gv": v.get("gv"),
+                            "err": v.get("err"),
+                            "acts": v.get("acts", v.get("acts")),
+                            "pending": bool(v.get("pending")),
+                            "dry": bool(v.get("dry")),
+                        }
+                    return {
+                        "st": v.get("state"),
+                        "ok": v.get("done"),
+                        "ed": v.get("effect_delivered"),
+                        "gv": v.get("goal_verified"),
+                        "err": v.get("error_code"),
+                        "acts": v.get("available_actions", v.get("actions")),
+                        "pending": bool(v.get("pending_action")),
+                        "dry": bool(v.get("dry_run")),
+                    }
+
+                snaps = {}
+                snaps["create"] = norm(e.create("p", task_id="T"))
+                snaps["replay"] = norm(e.create("p", task_id="T"))
+                snaps["conflict"] = norm(e.create("other", task_id="T"))
+                snaps["status"] = norm(e.status("T"))
+                snaps["actions"] = norm(e.actions("T"))
+                snaps["invalid"] = norm(e.act("T", "nope"))
+                snaps["dry_unsupported"] = norm(e.act("T", "submit", {"dry_run": True}))
+
+                mode[0] = "dup"
+                snaps["dup_actions"] = norm(e.actions("T"))
+                snaps["dup_act"] = norm(e.act("T", "go"))
+
+                mode[0] = "unknown"
+                snaps["unknown_act"] = norm(e.act("T", "submit"))
+                snaps["pending_resume"] = norm(e.resume("T"))
+                snaps["pending_reject"] = norm(e.act("T", "submit"))
+
+                verified[0] = True
+                snaps["verify_ok"] = norm(e.verify("T"))
+                snaps["terminal"] = norm(e.act("T", "submit"))
+                return snaps
+
+        compact_snaps = run_flow(True)
+        verbose_snaps = run_flow(False)
+        for step in compact_snaps:
+            with self.subTest(step=step):
+                self.assertEqual(compact_snaps[step], verbose_snaps[step])
+
 
 if __name__ == "__main__":
     unittest.main()
