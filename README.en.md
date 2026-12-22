@@ -52,7 +52,7 @@ python3 -m examples.deploy_guard.task_cli act <TASK_ID> stop_stale
 python3 -m examples.deploy_guard.task_cli learn --min-errors 2 --bytes-threshold 260
 ```
 
-See [METHODOLOGY.md](METHODOLOGY.md) (Chinese) and [prompts/iterate-task-cli.md](prompts/iterate-task-cli.md) for the **Propose → Test → Promote** loop, GUI/side-effect constraints, and reusable AI coding-agent SOP.
+See [METHODOLOGY.md](METHODOLOGY.md) (Chinese), [docs/EDGE_AGENTS.md](docs/EDGE_AGENTS.md) (edge-model tiers, 3-layer perception, and real-model eval protocol), and [prompts/iterate-task-cli.md](prompts/iterate-task-cli.md) for the **Propose → Test → Promote** loop, GUI/side-effect constraints, and reusable AI coding-agent SOP.
 
 ## License
 
