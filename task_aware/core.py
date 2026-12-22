@@ -20,9 +20,11 @@ Design principles:
 from __future__ import annotations
 
 import copy
+import dataclasses
 import errno
 import hashlib
 import json
+import math
 import os
 import re
 import tempfile
@@ -169,10 +171,23 @@ class TaskState:
     request_hash: Optional[str] = None  # Original input, before handlers change scenario.
 
     accepted_action: Optional[Dict[str, Any]] = None
+    generation: int = 0
+    evidence_since: float = 0
+    evidence_ttl: Optional[float] = None
+    verify_required: bool = False
+
+    def accepts_stamp(self, stamp: Any) -> bool:
+        if not isinstance(stamp, dict):
+            return False
+        at = stamp.get("at")
+        now = time.time()
+        return (type(stamp.get("generation")) is int and stamp["generation"] == self.generation
+                and type(at) in (float, int) and self.evidence_since <= at <= now
+                and now - at <= self.evidence_ttl)
 
     @property
     def write_locked(self) -> bool:
-        return self.pending_action is not None or self.accepted_action is not None
+        return self.pending_action is not None or self.accepted_action is not None or self.verify_required
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -196,6 +211,10 @@ class TaskState:
             "reverify_failed": self.reverify_failed,
             "pending_action": self.pending_action,
             "accepted_action": self.accepted_action,
+            "generation": self.generation,
+            "evidence_since": self.evidence_since,
+            "evidence_ttl": self.evidence_ttl,
+            "verify_required": self.verify_required,
             "request_hash": self.request_hash,
         }
 
@@ -222,6 +241,10 @@ class TaskState:
             reverify_failed=bool(data.get("reverify_failed", False)),
             pending_action=data.get("pending_action"),
             accepted_action=data.get("accepted_action"),
+            generation=data.get("generation", 0),
+            evidence_since=data.get("evidence_since", 0),
+            evidence_ttl=data.get("evidence_ttl"),
+            verify_required=data.get("verify_required", False),
             request_hash=data.get("request_hash"),
         )
 
@@ -380,6 +403,7 @@ class TaskEngine:
         # optional view-layer projector so durable disk facts never bloat responses.
         fact_projector: Optional[Callable[[TaskState], Dict[str, Any]]] = None,
         history_limit: Optional[int] = None,
+        evidence_ttl: Optional[float] = None,
     ):
         self.store = store
         if not _is_valid_state_name(initial_state):
@@ -398,6 +422,10 @@ class TaskEngine:
         if history_limit is not None and (type(history_limit) is not int or history_limit < 1):
             raise ValueError("history_limit must be a positive integer or None")
         self.history_limit = history_limit
+        if evidence_ttl is not None and (type(evidence_ttl) not in (int, float)
+                                         or not math.isfinite(evidence_ttl) or evidence_ttl <= 0):
+            raise ValueError("evidence_ttl must be finite and positive")
+        self.evidence_ttl = evidence_ttl
 
     def _delivery_flags(self, task: TaskState, *, rejected: bool = False) -> Dict[str, bool]:
         """A pending write has no confirmed delivery, even after a successful read."""
@@ -439,6 +467,8 @@ class TaskEngine:
         return specs
 
     def _intent_fields(self, task: TaskState) -> Dict[str, Any]:
+        if task.verify_required:
+            return {"verify_required": True}
         pending = task.pending_action is not None
         intent = task.pending_action if pending else task.accepted_action
         if intent is None:
@@ -660,6 +690,7 @@ class TaskEngine:
             state=self.initial_state,
             scenario=dict(scenario or {}),
             request_hash=request_hash,
+            evidence_ttl=self.evidence_ttl,
         )
         auto_steps: List[str] = []
         preview_flags: Optional[Dict[str, Any]] = None
@@ -739,6 +770,8 @@ class TaskEngine:
         """Use the same write-ahead and snapshot rules for explicit and automatic actions."""
         writing = spec.side_effect in ("write", "destructive")
         if writing:
+            task.generation += 1
+            task.evidence_since = time.time()
             task.last_dry_run = False
             task.pending_action = {
                 "id": uuid.uuid4().hex[:8],
@@ -751,6 +784,15 @@ class TaskEngine:
             self.store.save(task)
         snapshot = copy.deepcopy(task)
         res = spec.handler(snapshot, params)
+        if task.evidence_ttl is not None and not res.dry_run:
+            if writing:
+                task.evidence_since = time.time()
+            if writing and res.error_code and not res.failed and not res.goal_verified:
+                # In strict mode an ambiguous write error needs reconciliation.
+                res = dataclasses.replace(res, outcome_unknown=True)
+            if res.goal_verified and not _is_contradictory_result(res) and _is_valid_state_name(res.new_state):
+                task.verify_required = True
+                res = dataclasses.replace(res, goal_verified=False)
         if res.dry_run:
             # An unexpected preview must not persist changes made by the handler.
             if writing:
@@ -1190,7 +1232,7 @@ class TaskEngine:
                 err_code = "REVERIFY_WRITE_BLOCKED" if task.reverify_failed else "INVALID_ACTION_FOR_STATE"
                 if task.write_locked:
                     err_code = ("PENDING_OUTCOME_UNKNOWN" if task.pending_action is not None
-                                else "ACCEPTED_UNVERIFIED")
+                                else "VERIFY_REQUIRED" if task.verify_required else "ACCEPTED_UNVERIFIED")
                 extra = self._err_extra(err_code, f"invalid '{action_id}' in '{task.state}'")
             elif param_error:
                 err_code = "INVALID_PARAMS"
@@ -1388,6 +1430,10 @@ class TaskEngine:
         if (not isinstance(ok, bool) or not isinstance(msg, str) or not isinstance(facts, dict)
                 or (err_code is not None and not isinstance(err_code, str)) or (ok and err_code)):
             ok, msg, facts, err_code = False, "invalid verification result", {}, "INVALID_VERIFIER_RESULT"
+        if task.evidence_ttl is not None and (ok or facts):
+            stamp = raw_res.get("stamp") if isinstance(raw_res, dict) else None
+            if not task.accepts_stamp(stamp):
+                ok, msg, facts, err_code = False, "fresh verification evidence required", {}, "STATUS_MISSING"
         if facts:
             task.facts.update(facts)
         # extract UPPER_SNAKE error code prefix (e.g. "ROOT_MISMATCH: ...") if verifier omitted one.
@@ -1409,6 +1455,7 @@ class TaskEngine:
             task.failed = False
             task.reverify_failed = False
             task.accepted_action = None
+            task.verify_required = False
             if task.pending_action is not None:
                 # The end state is proven, but there was no acknowledgement for this write.
                 task.last_effect_delivered = False

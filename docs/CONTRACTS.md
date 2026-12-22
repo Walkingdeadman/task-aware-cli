@@ -44,3 +44,9 @@ python3 -m examples.deploy_guard.task_cli create --scenario clean_deploy --dry-r
 ## 参数和作用域
 
 对需要明确目标的动作，使用 `ActionSpec(..., params=ParamSpec(required=("file",), defaults={"target": "demo"}, aliases={"dest": "target"}, scope=("target",)))`。从 `task_aware` 导入两者。未知参数、别名冲突和遗漏必填项在调用处理器之前以 `INVALID_PARAMS` 拒绝。写入和破坏性动作的 scope 必须显式传入非空字符串。响应的 `resolved` 只回显各参数的来源（explicit 或 default）。带参数契约的动作需显式选择。未声明契约时仍支持原有自由参数。业务类型、目标权限和资源版本仍由适配器核验。
+
+## 强制独立核验与证据时效
+
+创建任务时给引擎传入 `evidence_ttl=60`（秒，可选）。该策略随任务保存，重启后继续执行。写入前递增 `task.generation`，包括结果未知的写入。每次采集时绑定真实回读的代次和 Unix 秒时间。验证器返回例如 `{"ok": True, "stamp": {"generation": observed_generation, "at": captured_at}}`。严禁用验证时的当前时间和代次给旧缓存补戳。适配器负责统一时钟、验证目标和证据来源。
+
+启用后，处理器声称成功只会得到 `verify_required`，不能直接结案或重放。必须用 `verify` 检查同一代、写后、未过期的证据。缺失、未来、错代或过期的正例返回 `STATUS_MISSING`，不合并陈旧事实。写处理器返回非终态错误会保守地保留意图，需对账。默认不启用该策略。TTL 限制每次复验采信的证据年龄，`status` 只读取上次结果。
