@@ -58,3 +58,11 @@ python3 -m examples.deploy_guard.task_cli create --scenario clean_deploy --dry-r
 ## 独立评分
 
 部署样例的预期由原始故障条件决定，名称只用于配对。可给评分器传入 `expected="deploy"` 或 `expected="rollback"`，不能将未授权的回滚计作上线。回归测试对四项布尔条件的 16 种组合改名、正序和逆序执行。跨域 X08 报告的 `scripted_check_rate` 为脚本检查通过率，不能代表真实模型的样本外准确率。
+
+## 给 Agent 合并返回
+
+在单执行者、紧凑 ID 模式下，把刚刚生成的 `create` 或 `act` 结果传给 `task_aware.agent.agent_response(engine, step)`。它能附上动作说明，在终态调用验证器；验证有分歧时以最新核验为准，旧响应放在 `step`。只接受可信的即时引擎输出，不接受聊天内容、过期视图或任意外部 JSON。说明查询和复验会产生底层调用与费用。合并响应不会代替授权，也不会执行候选动作。
+
+`python3 -m examples.deploy_guard.interactions` 比较相同的 16 次引擎调用。5 个模拟场景下，对外返回 16 → 8 次，输出 3,536 → 2,607 字节。该实验包含 3 次动作详情和 5 次复验，与预设策略已知动作的基准分开计算。
+
+启用 `fact_projector` 时，`facts`、`obs` 和 `discovered` 均只展示投影中的键值。需要公开的观测请显式从 `task.obs` 取值。磁盘仍保存原始数据。适配器还应限制摘要、动作说明、错误信息和证据引用中的内容。

@@ -495,6 +495,10 @@ class TaskEngine:
     ) -> Dict[str, Any]:
         specs, spec_err = _inspected if _inspected is not None else self._inspect_specs(task)
         view_facts = self.fact_projector(task) if self.fact_projector is not None else task.facts
+        # Apply the same projection to short-lived observations on every view.
+        view_obs = task.obs if self.fact_projector is None else {
+            key: view_facts[key] for key in task.obs if key in view_facts
+        }
         if task.frame_usage:
             extra = {**(extra or {}), "vision": task.frame_usage}
         if self.compact_output:
@@ -508,8 +512,8 @@ class TaskEngine:
                 out["fail"] = True
             if view_facts:
                 out["facts"] = view_facts
-            if task.obs:
-                out["obs"] = task.obs
+            if view_obs:
+                out["obs"] = view_obs
             out.update(self._intent_fields(task))
             if auto_steps:
                 out["auto"] = auto_steps
@@ -536,7 +540,7 @@ class TaskEngine:
             "failed": task.failed,
             "attempts": task.attempts,
             "facts": view_facts,
-            "obs": task.obs,
+            "obs": view_obs,
             "available_actions": self._format_actions(specs),
         }
         out.update(self._intent_fields(task))
@@ -1690,7 +1694,7 @@ class TaskEngine:
             "task_id": task_id,
             "state": task.state,
             "replace_obs": replace_obs,
-            "discovered_keys": sorted(found.keys()),
+            "discovered_keys": sorted(discovered_view.keys()),
             "bytes": utf8_bytes(view),
         })
         return view
