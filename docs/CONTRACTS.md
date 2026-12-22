@@ -34,3 +34,9 @@ python3 -m examples.deploy_guard.task_cli create --scenario clean_deploy --dry-r
 - `success_rate` 统计流程宣称成功的比例，`verify_rate` 统计独立核实的正例占全部场景的比例。对外同时给出 **verification_accuracy**、误放行和意外写入次数。准确率计入正确拦截的负例。
 - `verified` 应排除假成功，`false_positives` 按场景计数。正确正例数不超过预期正例数，总正确数不超过场景数减假成功数，避免重复扣除。汇总计数不能还原重叠事件，发布前应逐例配对。
 - `approx_tokens` 对中文请传原文。整数入口只按以 ASCII 为主的字节估算。实际模型花费须使用真实用量。
+
+## 自动推进的例外
+
+仅将只读的放弃或转人工动作声明为 `ActionSpec(..., escape=True)`。它仍然可选，永不自动执行，也不计入正常分支数。多个正常候选停在 `await_decision`，只剩退出动作停在 `escape_only`。
+
+自动链中，低成本只读处理器可返回 `TransitionResult(task.state, error_code="INDEX_LAG", retryable=True)`。仅在原状态、原动作、原风险仍匹配时再读一次，消耗总步数预算。两次调用均进入 auto 和轨迹。外部高成本操作、显式调用、未决写入和所有写动作均不隐式重试。幂等声明本身无法证明这一次写入从未被下游接受。

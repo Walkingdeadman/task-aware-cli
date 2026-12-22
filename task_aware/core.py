@@ -64,20 +64,23 @@ class ActionSpec:
     # actions are never auto-recommended for auto_advance.
     cost_class: str = "control"  # "control" | "vision" | "external"
     requires_explicit_gate: bool = False
+    escape: bool = False
 
     def __post_init__(self) -> None:
         if self.side_effect not in VALID_SIDE_EFFECTS:
             raise ValueError(f"invalid side_effect: {self.side_effect!r} (expected {VALID_SIDE_EFFECTS})")
         if self.cost_class not in ("control", "vision", "external"):
             raise ValueError(f"invalid cost_class: {self.cost_class!r}")
-        if not all(isinstance(v, bool) for v in (self.safe_auto, self.idempotent, self.requires_explicit_gate)):
+        if not all(isinstance(v, bool) for v in (self.safe_auto, self.idempotent, self.requires_explicit_gate, self.escape)):
             raise TypeError("action safety flags must be booleans")
+        if self.escape and self.side_effect != "read":
+            raise ValueError("escape must be read-only")
         if self.side_effect == "read":
             self.idempotent = True
 
     @property
     def auto_eligible(self) -> bool:
-        if not self.safe_auto or self.side_effect == "destructive":
+        if self.escape or not self.safe_auto or self.side_effect == "destructive":
             return False
         if self.requires_explicit_gate or self.cost_class == "vision":
             return False
@@ -101,10 +104,11 @@ class TransitionResult:
     # Optional lightweight progress marker (e.g. cursor/page/count) so legal pagination
     # loops revisiting the same state name are distinguished from no-progress cycles.
     progress_key: Optional[str] = None
+    retryable: bool = False
 
     def __post_init__(self) -> None:
         if not all(isinstance(v, bool) for v in (
-            self.effect_delivered, self.goal_verified, self.dry_run, self.failed, self.outcome_unknown
+            self.effect_delivered, self.goal_verified, self.dry_run, self.failed, self.outcome_unknown, self.retryable
         )):
             raise TypeError("transition flags must be booleans")
         if self.dry_run:
@@ -131,7 +135,7 @@ def _is_valid_action_id(value: Any) -> bool:
     )
 
 
-_NOTABLE_AUTO_STOPS = ("dry_run", "error", "not_delivered", "no_progress_cycle", "budget_exhausted")
+_NOTABLE_AUTO_STOPS = ("escape_only", "await_decision", "dry_run", "error", "not_delivered", "no_progress_cycle", "budget_exhausted")
 
 
 @dataclass
@@ -577,7 +581,7 @@ class TaskEngine:
             "next_idempotent": [s.idempotent for s in next_specs],
             "next_auto_eligible": [s.auto_eligible for s in next_specs],
             "next_cost_classes": [s.cost_class for s in next_specs],
-            "next_explicit_gates": [s.requires_explicit_gate for s in next_specs],
+            "next_explicit_gates": [s.requires_explicit_gate or s.escape for s in next_specs],
         }
 
     def _exists(self, task_id: str) -> bool:
@@ -694,6 +698,7 @@ class TaskEngine:
         seen = {self._progress_signature(task)}
         for _ in range(self.max_auto_steps):
             specs, error = self._inspect_specs(task)
+            specs = [s for s in specs if not s.escape]
             if error or len(specs) != 1:
                 break
             spec = specs[0]
@@ -755,18 +760,27 @@ class TaskEngine:
         preview_flags: Optional[Dict[str, Any]] = None
         stop_reason: Optional[str] = None
         seen_sigs = {self._progress_signature(task)}
+        retry_id = None
         for step_idx in range(self.max_auto_steps):
-            if task.done or task.failed or task.pending_action is not None:
+            if task.done or task.failed or task.write_locked:
                 stop_reason = "terminal"
                 break
             specs, spec_err = self._inspect_specs(task)
             if spec_err is not None:
                 stop_reason = "error"
                 break
-            if len(specs) != 1 or not specs[0].auto_eligible:
+            candidates = [s for s in specs if not s.escape]
+            if not candidates:
+                stop_reason = "escape_only" if specs else "no_actions"
+                break
+            if len(candidates) != 1 or not candidates[0].auto_eligible:
                 stop_reason = "await_decision"
                 break
-            spec = specs[0]
+            spec = candidates[0]
+            if retry_id is not None and (spec.id != retry_id or spec.side_effect != "read"
+                                         or spec.cost_class != "control"):
+                stop_reason = "error"
+                break
             prev_state = task.state
             res = self._execute(task, spec, {})
             if res.dry_run:
@@ -791,6 +805,8 @@ class TaskEngine:
                 stop_reason = "dry_run"
                 break
             trace_ev = self._apply_transition(task, spec, res, auto=True)
+            if retry_id is not None:
+                trace_ev["retry"] = 1
             self.store.save(task)
             if trace_ev is not None:
                 self.store.log_trace(trace_ev)
@@ -802,8 +818,14 @@ class TaskEngine:
                 stop_reason = "error"
                 break
             if res.error_code or res.failed:
+                if (res.retryable and res.error_code and retry_id is None and
+                        spec.side_effect == "read" and spec.cost_class == "control" and
+                        task.state == prev_state and step_idx + 1 < self.max_auto_steps):
+                    retry_id = spec.id
+                    continue
                 stop_reason = "error"
                 break
+            retry_id = None
             if not res.effect_delivered:
                 stop_reason = "not_delivered"
                 break
@@ -1035,6 +1057,7 @@ class TaskEngine:
             "id": s.id, "description": s.desc, "side_effect": s.side_effect,
             "idempotent": s.idempotent, "cost_class": s.cost_class,
             "requires_explicit_gate": s.requires_explicit_gate,
+            **({"escape": True} if s.escape else {}),
             "auto_eligible": s.auto_eligible, "can_preview": s.preview is not None or s.side_effect == "read",
         } for s in specs] if describe else self._format_actions(specs)
         view = {"id": task.task_id, "st": task.state, "acts": entries} if self.compact_output else {
