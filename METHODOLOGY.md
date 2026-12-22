@@ -74,7 +74,7 @@ Promote（合入下一版）
    - `bytes_threshold`（默认 `260` UTF-8 bytes）只是**可调参考值**，而非硬上限。
 - **单执行者边界、合法负例与回归配对**：最小框架假定单执行者（多调用方请在 Store 适配层加 CAS/版本锁与认领）。高频自动化中「安全停止且 `gv=False`」属合法负例，请用 `expected_negatives` + `correctly_blocked` 计算 `verification_accuracy`，不要为了刷 100% 把合法失败伪装成 `gv=True`。基准回归门禁同时检查**精确交叉相乘的 `verify_rate_regression` / `accuracy_regression`**（避免四舍五入吞掉 `5000→4999` 类小幅回退）以及按稳定 fixture ID 配对的 `lost / gained / missing`。
 - **长程任务拆开控制三项开销**。用 `fact_projector(task) -> dict` 控制输出事实，用 `history_limit=N` 控制快照内的最近 N 步，另行管理追加日志的保留周期。N 必须为正整数，默认保留全部步骤。限制历史后 `attempts` 仍为累计值，独立日志继续记事件，但不包含全部快照内容。需要的游标、业务证据和恢复依据应存入事实或外部存储。[可运行对照](examples/snapshot_budget.py)
-- **写入与证据失败**。自动和显式写入都先保存 `pending_action`。回执未知时保留待确认标识，成功验证才解锁并结束。若下游不能证明成功，先人工核对，不能清标识后盲重试。验证器异常或返回类型错误会使旧成功失效。`discover(replace_obs=True)` 探测异常会清空上次观测。适配器必须在动作前核对当前窗口和目标。
+- **写入与证据失败**。自动和显式写入都先保存 `pending_action`。处理器遇到不确定结果时显式返回 `TransitionResult(outcome_unknown=True)`，框架保留待确认标识，禁止凭错误码字符串猜测。成功验证才解锁并结束；若权威下游明确证实从未受理，可调用 `reconcile_pending(task_id, intent_id, not_accepted=True, evidence=...)` 受控解锁。异步/队列命令可传入 `act(..., expected_state=..., expected_attempts=...)` 拒绝陈旧重投。若下游不能证明结果，先人工核对，不能清标识后盲重试。验证器异常、返回类型错误或矛盾结果会使旧成功失效或拒绝转换；终态 `failed` 且无待确认写入的任务不会被 `verify()` 复活。`discover(replace_obs=True)` 探测异常会清空上次观测。适配器必须在动作前核对当前窗口和目标。
 - **参数契约**。安全开关和验证结果使用布尔值。字符串 `"false"` 不能充当布尔值。动作成本只支持 `control`、`vision`、`external`，昂贵的外部操作应设置 `requires_explicit_gate=True`。相同 ID 复用时按原始目标与场景输入校验，旧版缺少输入摘要的快照只能核对目标。
 - **`await-human` 显式人工等待状态**：遇到扫码登录、人工授权/确认或二次验证等必须由人类介入的步骤时，应进入显式 `await-human` 状态（记录等待原因与允许的恢复探测动作），**不得**在自动链里空转重试或误标 `failed` / `done`；人工完成后再通过只读 `discover` / `verify` 确认状态已变化。
 - **跨任务共享资源时间戳与新鲜度**：多个任务共享同一登录态、凭据文件、设备或锁时，观测证据应附 `observed_at` 与版本/哈希，并在 `resume` 或跨任务交接时按统一时间线校验是否被其他任务改写或过期，避免沿用旧快照做出误判。

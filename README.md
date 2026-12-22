@@ -96,3 +96,12 @@ python3 -m examples.deploy_guard.task_cli --no-auto act preview deploy --dry-run
 ## 继续阅读
 
 [状态机与存储](task_aware/core.py) · [度量与改进提案](task_aware/metrics.py) · [回归测试](tests/) · [MIT](LICENSE)
+
+### 更多参考适配器（离线可运行）
+
+- 响应预算、脱敏与流式尾读：[examples/compact_report.py](examples/compact_report.py)
+- 批处理文件与断点下载：[examples/batch_files.py](examples/batch_files.py)
+- 异步作业与退避调度：[examples/async_job.py](examples/async_job.py)
+- 人工等待、授权与账号隔离：[examples/approval.py](examples/approval.py)
+- 发布核验与部分完成矩阵：[examples/release_checks.py](examples/release_checks.py)
+- 跨领域迁移与强基线对照：[examples/transfer_suite.py](examples/transfer_suite.py)

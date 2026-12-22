@@ -734,6 +734,36 @@ class ActionContractTests(unittest.TestCase):
             with self.subTest(step=step):
                 self.assertEqual(compact_snaps[step], verbose_snaps[step])
 
+    def test_verify_cannot_resurrect_terminal_failed_task(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(tmp)
+            engine = TaskEngine(
+                store=store,
+                initial_state="start",
+                actions_for_state=lambda _t: [
+                    ActionSpec(
+                        id="abort",
+                        desc="abort task",
+                        side_effect="read",
+                        handler=lambda _t, _p: TransitionResult(
+                            "cancelled", goal_verified=False, failed=True, error_code="CANCELLED"
+                        ),
+                    )
+                ],
+                verifier=lambda _t: (True, "late external signal", {}),
+            )
+            engine.create("job", task_id="F1")
+            aborted = engine.act("F1", "abort")
+            self.assertTrue(aborted["fail"])
+            verified = engine.verify("F1")
+            self.assertFalse(verified["ok"])
+            self.assertFalse(verified["gv"])
+            self.assertEqual(verified["err"], "TASK_ALREADY_TERMINAL")
+            loaded = store.load("F1")
+            self.assertTrue(loaded.failed)
+            self.assertFalse(loaded.done)
+            self.assertFalse(loaded.goal_verified)
+
 
 if __name__ == "__main__":
     unittest.main()

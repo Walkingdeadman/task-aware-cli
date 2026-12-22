@@ -1272,8 +1272,13 @@ class TaskEngine:
             m = re.match(r"^([A-Z][A-Z0-9_]{2,})\s*:", msg.strip())
             if m:
                 err_code = m.group(1)
-        # Issue #5 & #10 fix: persist goal_verified AND clear `done` on re-verification failure
+        # Persist goal_verified and clear `done` on re-verification failure
         # without re-opening write actions (`reverify_failed=True`).
+        # Terminal failed tasks cannot be resurrected when no pending write awaits reconciliation.
+        if task.failed and task.pending_action is None and ok:
+            ok = False
+            msg = "terminal failed task cannot be marked verified"
+            err_code = "TASK_ALREADY_TERMINAL"
         was_verified = task.done or task.goal_verified is True or task.reverify_failed
         task.goal_verified = bool(ok)
         if ok:

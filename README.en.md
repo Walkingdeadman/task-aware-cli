@@ -79,3 +79,5 @@ Only simulated local state changes. Repeating the same ID and initial inputs ret
 - `--dry-run` uses a separate preview or read-only probe. Writes without a preview return `DRY_RUN_UNSUPPORTED`.
 
 [Engine](task_aware/core.py) · [Metrics](task_aware/metrics.py) · [Methodology in Chinese](METHODOLOGY.md) · [Edge design in Chinese](docs/EDGE_AGENTS.md) · [MIT](LICENSE)
+
+More offline reference adapters: [compact_report.py](examples/compact_report.py) · [batch_files.py](examples/batch_files.py) · [async_job.py](examples/async_job.py) · [approval.py](examples/approval.py) · [release_checks.py](examples/release_checks.py) · [transfer_suite.py](examples/transfer_suite.py)
