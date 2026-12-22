@@ -34,9 +34,22 @@ AI Agent → Task-Aware CLI（流程、恢复、决策） → 无状态聚合 CL
 
 提交反馈前请检查样例已去除凭证、私有路径和业务数据。[报告问题](https://github.com/armyja/task-aware-cli/issues)
 
+## 先验收一个小任务
+
+同一个导出任务，有作业 ID 时用[一次汇总](examples/minimal/inspect_job.py)检查产物。需要自己提交时再用[可恢复的实现](examples/minimal/export_job.py)。下面的第二条命令在提交后让子进程强制退出，随后检查重启、拒绝重发和独立复验。
+
+```bash
+python3 -m task_aware.evaluate examples/minimal/read.json -- python3 -m examples.minimal.inspect_job
+python3 -m task_aware.evaluate examples/minimal/recovery.json -- python3 -m examples.minimal.export_job
+```
+
+验收器能运行任何遵循标准输入输出 JSON 约定的可信离线命令。[接入步骤与 Node.js 示例](docs/EVALUATION.md) · [参数、预演、对账和证据时效](docs/CONTRACTS.md)
+
+对外报告请区分流程自报成功率 `success_rate`、已验证正例占比 `verify_rate` 和包含正确拦截的判定准确率 `verification_accuracy`。同时列出误放行和重复写入。
+
 ## 三个离线实验
 
-在仓库根目录运行，无需网络、模型或设备。
+在仓库根目录运行，无需网络、模型或设备。安装了 Make 时可用 `make check` 运行整套 Python 离线检查。
 
 ```bash
 python3 examples/deploy_guard/benchmark.py        # 分开测输出格式与自动推进
@@ -61,6 +74,8 @@ python3 -m unittest discover -s tests -v
 后四行共用任务逻辑、动作 ID 和决策策略。自动推进把外部调用从 20 次降到 8 次。在自动推进下切换成紧凑输出，字节从 2,728 降到 1,674。持久化的作用要通过中断恢复实验验证。
 
 原子命令与任务接口也有业务逻辑差异，例如后者默认先迁移再启动。单测另行关闭预迁移，验证退出码 0 但 HTTP 503 的路径。这里没有调用模型，只统计工具返回的文本。真实输入、图片、推理时间和成功率需要[独立评测](docs/EDGE_AGENTS.md)。分支数乘积仅描述候选规模。
+
+需要查动作说明和额外复验时，可以运行 `python3 -m examples.deploy_guard.interactions`。五个场景都保留 16 次底层调用，将动作说明放在决策点、核验结果放在终态后，对外返回由 16 次降到 8 次，3,536 字节降到 2,607 字节。[合并响应示例](task_aware/agent.py)
 
 ### 2. 一套语义动作适配三种界面
 
@@ -89,6 +104,7 @@ python3 -m examples.deploy_guard.task_cli --no-auto act preview preflight
 python3 -m examples.deploy_guard.task_cli --no-auto act preview deploy --dry-run
 ```
 
+- `ok` 表示任务目标已达成。宿主命令的执行状态请另记为 `exec_ok`。`accepted` 表示下游已受理，目标仍需验证，不能重新提交。
 - `ed` 表示动作下发已确认，`gv` 表示目标已验证。拒绝执行和预演的 `ed` 为假。看到 `pending` 时，结果未知，先核对下游，禁止直接重试。即使回执丢失，仍可凭新证据得到 `gv=true`。
 - `acts` 只列当前合法动作。`actions --describe` 按需给出副作用、幂等性、成本与预演支持。破坏性操作、非幂等写入和显式门控动作不会自动推进。
 - `--dry-run` 只调用独立预演或只读探测。没有预演实现的写动作返回 `DRY_RUN_UNSUPPORTED`。任务处理器负责 I/O 超时、验证依据与证据有效期。

@@ -77,7 +77,7 @@
 
 1. **防止重复副作用（Write-ahead Intent）**
    - 对 `write` / `destructive` 动作，引擎在调用 `handler` **之前**先持久化 `pending_action`（`outcome="in_flight_unknown"`）。
-   - 显式和自动写入共用同一入口。若写入尚未提交结果就中断，`resume()` 会返回 `PENDING_OUTCOME_UNKNOWN`，不给出可重放动作。若写入结果已保存，后续探测才失败，恢复时从已提交的状态继续。
+   - 显式和自动写入共用同一入口。若写入尚未提交结果就中断，`resume()` 会返回 `PENDING_OUTCOME_UNKNOWN`，只开放适配器为此状态声明的只读探测，写入保持锁定。若写入结果已保存，后续探测才失败，恢复时从已提交的状态继续。
    - 原始目标和场景相同的重复 `create(task_id=...)` 返回现有任务（`replayed=true`）。输入改变会返回 `TASK_ID_CONFLICT`。终态后的重试返回 `TASK_ALREADY_TERMINAL` 并记入 trace，不重复调用处理器。
    - 说明：单文件原子写能防半份 JSON，但多进程/多调用者场景仍需在 Store 适配层自行增加 CAS 锁与认领机制；外部写入是否真正落地，恢复时需结合下游状态核验。
 
@@ -86,6 +86,8 @@
    - **过期界面隔离**：`TaskState.obs` 与长期 `facts` 分离，`discover(task_id, replace_obs=True)` 会整体替换当前窗口/帧观测，避免换窗后继续沿用旧按钮、旧坐标或旧价格。
 
 ---
+
+视觉取样、写入对账与强制复验的启用方式见[接入契约](CONTRACTS.md)。只对每次采集都经过计数回调的只读适配器设置 `vision_budget`。
 
 ## 六、真实模型对照实验协议（待补测）
 

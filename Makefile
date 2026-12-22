@@ -11,3 +11,11 @@ player:
 
 snapshots:
 	python3 -m examples.snapshot_budget
+
+.PHONY: check
+check: test bench player snapshots
+	python3 -m examples.compact_report
+	python3 -m examples.transfer_suite
+	python3 -m examples.deploy_guard.interactions
+	python3 -m task_aware.evaluate examples/minimal/read.json -- python3 -m examples.minimal.inspect_job
+	python3 -m task_aware.evaluate examples/minimal/recovery.json -- python3 -m examples.minimal.export_job

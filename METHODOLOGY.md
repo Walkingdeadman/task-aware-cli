@@ -1,6 +1,8 @@
 # 方法论：如何让 AI 打磨出越用越省 Token 的 Task-Aware CLI
 
-> 本文总结的是一套**通用、可复现、不绑定特定业务或模型**的工程闭环：把反复执行、容易出错、上下文膨胀的 Agent 任务，逐步沉淀为**有状态、可验证、能自演化的 Task-Aware CLI**。
+先为重复任务写出验收标准和停止条件，合并可确定的步骤，只在需要恢复或对账时引入状态。把新故障固化为回归用例，再用相同输入验证改进。
+
+[最小示例与跨语言验收](docs/EVALUATION.md) · [参数与执行契约](docs/CONTRACTS.md)
 
 ---
 
@@ -16,7 +18,7 @@
 | 成功判定 | 易把退出码 `0` 误判为成功 | **始终保留 `ed` 与 `gv` 两个不变量** |
 | 自动推进 | 无 | 仅对只读探测或幂等低风险单分支开启 `auto_advance` |
 
-> `ed` 表示已确认下发，`gv` 表示已验证目标。初始值均为假。`act` 的 `ed` 对应该次显式请求，状态查询展示最近一步的记录。若存在 `pending`，即使 `ed=false` 也不能假定没有执行，必须先核对外部状态。收到拒绝的终态重试可以同时出现 `ed=false`、`gv=true`。
+> `ok` 与 `done` 都表示目标达成。宿主执行状态单独用 `exec_ok` 表达。`ed` 表示已确认下发，`gv` 表示已验证目标。初始值均为假。`act` 的 `ed` 对应该次显式请求，状态查询展示最近一步的记录。若存在 `pending`，即使 `ed=false` 也不能假定没有执行，必须先核对外部状态。收到拒绝的终态重试可以同时出现 `ed=false`、`gv=true`。
 
 ---
 
@@ -44,11 +46,12 @@
    │  记录精简事件到 trace.jsonl（含 UTF-8 bytes / side_effect / ed / gv / err）
    ▼
 task learn 分析 Trace（可配 min_error_count 与 bytes_threshold）
-   │  自动识别 4 类信号：
+   │  识别以下改进信号：
    │  ① 单分支高频状态  → 仅 read 推荐 auto_advance；write 需复核；destructive 强制人工
    │  ② 重复错误码      → 达到 min_error_count 才提议前置探测/恢复分支
    │  ③ 响应体偏大      → 高于可调 UTF-8 bytes 阈值时提示裁剪
    │  ④ 非法动作拒绝    → 强化状态契约与统一 err 字段提示
+   │  ⑤ 写入后缺少验证 → 补充独立下游证据和核验步骤
    ▼
 Propose → Test & Gate（回归测试 + Token 预算门禁）
    │  1) 所有历史场景 verify_rate 不得退化（compare_stages 显式标记 verify_rate_regression）
@@ -62,11 +65,8 @@ Promote（合入下一版）
 
 ## 四、GUI / 有副作用自动化场景的四项硬边界
 
-1. **`dry-run` vs `execute` 边界**：`dry_run=True` 时，框架在 `TransitionResult` **和** `TaskEngine.act()` 双层强制 `ed=False`、`gv=False`、`failed=False`，**即使 handler 忘了透传 `dry_run=True` 也生效**；同时**不推进** `task.state`、**不修改** `facts`、**不递增** `attempts`，只记录 `op="dry_run"` trace 事件。
-2. **只读 vs 幂等写入 vs 非幂等写入 / 破坏性 `safe_auto` 边界**：每个 `ActionSpec` 必须声明 `side_effect`（`read` / `write` / `destructive`）与 `idempotent`（默认 `False`；`read` 自动视为 `True`）。
-   - `read`（只读探测）：无视觉/成本门时适合 `safe_auto=True`；**注意 `read` 只代表无外部副作用，不等于零成本**——视觉截图/关键帧读取应标注 `cost_class="vision"` 或 `requires_explicit_gate=True`，引擎与 `task learn` 会将其保持在显式决策门后（`review_decision_gate`）；
-   - `write` + `idempotent=True`（幂等低风险写入）：经测试确认安全后再开启；
-   - `write` + `idempotent=False`（如 GUI 点击“提交/发送”）及 `destructive`（删文件、停进程、**无通用安全回滚原语的 `rollback`**）：**引擎层硬拦截，绝不自动执行**；`_run_auto_chain()` 遇到 `dry_run`、`error_code`、`failed` 或同态自环（`new_state == prev`）立即停止。
+1. **预演隔离**。创建时的 `dry_run=True` 在临时任务上运行安全读探测，不保存任务。已有任务的动作预演只调用独立预演或只读处理器，保存预演标记，不修改业务事实和尝试次数。复验遇到预演标记会返回 `DRY_RUN_NOT_EXECUTED`。
+2. **自动执行**。默认只考虑单分支、明确允许自动执行的动作。只读退出选项可标记 `escape=True`。普通只读探测可以显式声明临时错误 `retryable=True`，在总步数内最多再读一次。写入必须幂等且经授权，非幂等写、破坏性动作和显式门控动作永远不自动执行。视觉读取默认手动，只有使用预算回调的可信只读适配器才可开启自动取帧。
 3. **超时责任归属**：`TaskEngine` 本身不内置线程/信号级强杀超时，**所有外部阻塞 I/O（网络、子进程、UI 探测、锁等待）必须由 handler 或外层调用方强制加超时**，并将超时映射为显式 `error_code`（必要时置 `failed=True`）交回状态机。
 4. **视觉/多模态 Token 边界、证据新鲜度与可调字节阈值**：
    - **短期观测 vs 长期事实**：跨窗口/跨帧的瞬时视觉观测应使用 `discover(task_id, replace_obs=True)` 写入 `task.obs`（整体替换，避免旧窗口的按钮/价格残留到新窗口），并附窗口代次/帧序号/质量；`task.facts` 仅存耐久配置事实。换窗、遮挡、过期或迟到帧时，禁止凭旧观测开放写动作。
@@ -74,7 +74,8 @@ Promote（合入下一版）
    - `bytes_threshold`（默认 `260` UTF-8 bytes）只是**可调参考值**，而非硬上限。
 - **单执行者边界、合法负例与回归配对**：最小框架假定单执行者（多调用方请在 Store 适配层加 CAS/版本锁与认领）。高频自动化中「安全停止且 `gv=False`」属合法负例，请用 `expected_negatives` + `correctly_blocked` 计算 `verification_accuracy`，不要为了刷 100% 把合法失败伪装成 `gv=True`。基准回归门禁同时检查**精确交叉相乘的 `verify_rate_regression` / `accuracy_regression`**（避免四舍五入吞掉 `5000→4999` 类小幅回退）以及按稳定 fixture ID 配对的 `lost / gained / missing`。
 - **长程任务拆开控制三项开销**。用 `fact_projector(task) -> dict` 控制输出事实，用 `history_limit=N` 控制快照内的最近 N 步，另行管理追加日志的保留周期。N 必须为正整数，默认保留全部步骤。限制历史后 `attempts` 仍为累计值，独立日志继续记事件，但不包含全部快照内容。需要的游标、业务证据和恢复依据应存入事实或外部存储。[可运行对照](examples/snapshot_budget.py)
-- **写入与证据失败**。自动和显式写入都先保存 `pending_action`。处理器遇到不确定结果时显式返回 `TransitionResult(outcome_unknown=True)`，框架保留待确认标识，禁止凭错误码字符串猜测。成功验证才解锁并结束；若权威下游明确证实从未受理，可调用 `reconcile_pending(task_id, intent_id, not_accepted=True, evidence=...)` 受控解锁。异步/队列命令可传入 `act(..., expected_state=..., expected_attempts=...)` 拒绝陈旧重投。若下游不能证明结果，先人工核对，不能清标识后盲重试。验证器异常、返回类型错误或矛盾结果会使旧成功失效或拒绝转换；终态 `failed` 且无待确认写入的任务不会被 `verify()` 复活。`discover(replace_obs=True)` 探测异常会清空上次观测。适配器必须在动作前核对当前窗口和目标。
+- **写入和恢复**。自动和显式写入都先记录 `pending_action`。结果不确定时显式返回 `outcome_unknown=True`。待确认期间可执行只读诊断。只有权威下游证明从未受理才可重新开放写入。确认已受理但尚未达成目标时使用 `resolve_pending(..., delivered=True, evidence=ref)`。启用 `evidence_ttl` 可强制要求写后同一代次的新鲜证据。详见[对账与核验契约](docs/CONTRACTS.md)。
+- **动作前置条件**。异步请求传入 `act(..., expected_state=..., expected_attempts=...)` 拒绝陈旧重投。使用 `ParamSpec` 检查参数来源，并由处理器在动作前复查目标、授权和当前窗口。发现失效应在写入前拒绝并给出错误原因。
 - **参数契约**。安全开关和验证结果使用布尔值。字符串 `"false"` 不能充当布尔值。动作成本只支持 `control`、`vision`、`external`，昂贵的外部操作应设置 `requires_explicit_gate=True`。相同 ID 复用时按原始目标与场景输入校验，旧版缺少输入摘要的快照只能核对目标。
 - **`await-human` 显式人工等待状态**：遇到扫码登录、人工授权/确认或二次验证等必须由人类介入的步骤时，应进入显式 `await-human` 状态（记录等待原因与允许的恢复探测动作），**不得**在自动链里空转重试或误标 `failed` / `done`；人工完成后再通过只读 `discover` / `verify` 确认状态已变化。
 - **跨任务共享资源时间戳与新鲜度**：多个任务共享同一登录态、凭据文件、设备或锁时，观测证据应附 `observed_at` 与版本/哈希，并在 `resume` 或跨任务交接时按统一时间线校验是否被其他任务改写或过期，避免沿用旧快照做出误判。

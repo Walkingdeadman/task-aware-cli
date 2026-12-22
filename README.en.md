@@ -33,9 +33,23 @@ Apply https://github.com/armyja/task-aware-cli to <task or CLI path>.
 
 [Report an issue](https://github.com/armyja/task-aware-cli/issues) after removing private paths, credentials and business data.
 
+## Check an existing CLI
+
+Start with a [single query](examples/minimal/inspect_job.py) if the job already exists. Add [recoverable submission](examples/minimal/export_job.py) when a lost receipt could cause duplicate writes. Run from the repository root. The Node.js example is optional.
+
+```bash
+python3 -m task_aware.evaluate examples/minimal/read.json -- python3 -m examples.minimal.inspect_job
+python3 -m task_aware.evaluate examples/minimal/recovery.json -- python3 -m examples.minimal.export_job
+python3 -m task_aware.evaluate examples/minimal/read.json -- node examples/minimal/inspect_job.mjs
+```
+
+Each case has a unique ID and a list of steps. Each step sends its input object on stdin to a new process and checks selected JSON output fields, exit code and optional files. Steps share a temporary directory through `TASK_CASE_DIR`. Use trusted offline commands with bounded output. Processes retain host permissions. The default timeout is five seconds per step. Exit codes are 0 for pass, 1 for a failed case and 2 for invalid usage or fixtures. See the [recovery fixtures](examples/minimal/recovery.json).
+
+Use `verification_accuracy` for correct outcomes including safe stops. Report false positives and unintended writes alongside it. `verify_rate` counts verified positives over all cases. `success_rate` counts reported successes.
+
 ## Run offline
 
-From the repository root, no model, phone or service is required.
+From the repository root, no model, phone or service is required. With Make installed, run `make check` for the full Python suite and offline examples.
 
 ```bash
 python3 examples/deploy_guard/benchmark.py
@@ -61,6 +75,8 @@ The [player](examples/player.py) maps three simulated layouts to `open_player` a
 
 The [snapshot experiment](examples/snapshot_budget.py) compares 256 read steps with unlimited history and `TaskEngine(..., history_limit=8)`. This optional limit trims the in-snapshot history while preserving the attempt count and separate event trace. Use it only if handlers can operate without older history. Measurements exclude trace and filesystem overhead.
 
+For an agent that needs action details and a separate final check, run `python3 -m examples.deploy_guard.interactions`. [Combining responses](task_aware/agent.py) preserves 16 engine calls and cuts external responses from 16 to 8 (3,536 to 2,607 bytes) on the same five scripted cases.
+
 ## Try the CLI
 
 ```bash
@@ -74,6 +90,8 @@ python3 -m examples.deploy_guard.task_cli learn --min-errors 2 --bytes-threshold
 
 Only simulated local state changes. Repeating the same ID and initial inputs retrieves the existing task. Changed inputs return `TASK_ID_CONFLICT`. Choose a new ID to start over.
 
+- `ok` means the goal is complete. Track command execution separately. Use `ParamSpec` for explicit write scopes. Pass `evidence_ttl` in seconds when creating strict tasks. Independent verification then requires a fresh `stamp` with matching `generation` and capture time `at` in Unix seconds.
+- While a receipt is pending, only declared read diagnostics are available. Use `resolve_pending(tid, pin, delivered=True, evidence=ref)` after authoritative confirmation. The task remains write-locked until verified. Only proof of nonacceptance permits `delivered=False`.
 - `ed` indicates confirmed action delivery and `gv` indicates a verified goal. A pending write has an unknown outcome. Check downstream state before any retry. Fresh evidence can prove the goal even without an acknowledgement.
 - `acts` lists legal choices. Use `actions --describe` for side effects, idempotency, cost and preview support. Destructive operations, non-idempotent writes and explicitly gated actions never run automatically.
 - `--dry-run` uses a separate preview or read-only probe. Writes without a preview return `DRY_RUN_UNSUPPORTED`.
