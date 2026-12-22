@@ -95,18 +95,26 @@ class TransitionResult:
     error_code: Optional[str] = None
     dry_run: bool = False
     failed: bool = False
+    outcome_unknown: bool = False
     auto_note: Optional[str] = None
     # Optional lightweight progress marker (e.g. cursor/page/count) so legal pagination
     # loops revisiting the same state name are distinguished from no-progress cycles.
     progress_key: Optional[str] = None
 
     def __post_init__(self) -> None:
-        if not all(isinstance(v, bool) for v in (self.effect_delivered, self.goal_verified, self.dry_run, self.failed)):
+        if not all(isinstance(v, bool) for v in (
+            self.effect_delivered, self.goal_verified, self.dry_run, self.failed, self.outcome_unknown
+        )):
             raise TypeError("transition flags must be booleans")
         if self.dry_run:
             self.effect_delivered = False
             self.goal_verified = False
             self.failed = False
+            self.outcome_unknown = False
+
+
+def _is_contradictory_result(res: TransitionResult) -> bool:
+    return res.goal_verified and (res.failed or bool(res.error_code) or res.outcome_unknown)
 
 
 @dataclass
@@ -190,6 +198,7 @@ class TaskStore:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.trace_path = self.root / "trace.jsonl"
+        self.last_skipped_trace_lines: int = 0
 
     def _task_path(self, task_id: str) -> Path:
         if not task_id or not isinstance(task_id, str):
@@ -262,17 +271,24 @@ class TaskStore:
             f.write(compact_json(event) + "\n")
 
     def read_trace(self) -> List[Dict[str, Any]]:
+        self.last_skipped_trace_lines = 0
         if not self.trace_path.exists():
             return []
         rows: List[Dict[str, Any]] = []
-        for line in self.trace_path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
+        for raw_line in self.trace_path.read_bytes().split(b"\n"):
+            raw_line = raw_line.strip()
+            if not raw_line:
                 continue
             try:
-                rows.append(json.loads(line))
-            except json.JSONDecodeError:
+                line = raw_line.decode("utf-8")
+                row = json.loads(line)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self.last_skipped_trace_lines += 1
                 continue
+            if not isinstance(row, dict):
+                self.last_skipped_trace_lines += 1
+                continue
+            rows.append(row)
         return rows
 
 
@@ -329,14 +345,25 @@ class TaskEngine:
             return [{"id": s.id, "d": s.desc} for s in specs]
         return [{"id": s.id, "description": s.desc} for s in specs]
 
-    def _available_specs(self, task: TaskState) -> List[ActionSpec]:
+    def _inspect_specs(self, task: TaskState) -> Tuple[List[ActionSpec], Optional[Tuple[str, str]]]:
         if task.done or task.failed or task.pending_action is not None:
             # When terminal or write outcome is unknown, do NOT expose actions.
-            return []
+            return [], None
         specs = self.actions_for_state(task)
+        seen = set()
+        for s in specs:
+            if not isinstance(s.id, str) or not s.id.strip():
+                return [], ("INVALID_ACTION_SPEC", f"invalid action id {s.id!r} in '{task.state}'")
+            if s.id in seen:
+                return [], ("AMBIGUOUS_ACTION_ID", f"duplicate action id '{s.id}' in '{task.state}'")
+            seen.add(s.id)
         if task.reverify_failed:
             # re-verification failure invalidates `ok` without re-opening writes!
-            return [s for s in specs if s.side_effect == "read"]
+            return [s for s in specs if s.side_effect == "read"], None
+        return specs, None
+
+    def _available_specs(self, task: TaskState) -> List[ActionSpec]:
+        specs, _ = self._inspect_specs(task)
         return specs
 
     def _view(
@@ -344,8 +371,10 @@ class TaskEngine:
         task: TaskState,
         extra: Optional[Dict[str, Any]] = None,
         auto_steps: Optional[List[str]] = None,
+        *,
+        preserve_pending_ed: bool = False,
     ) -> Dict[str, Any]:
-        specs = self._available_specs(task)
+        specs, spec_err = self._inspect_specs(task)
         view_facts = self.fact_projector(task) if self.fact_projector is not None else task.facts
         if self.compact_output:
             out: Dict[str, Any] = {
@@ -368,10 +397,14 @@ class TaskEngine:
                 for k, v in extra.items():
                     if v is not None and v != "" and v != {}:
                         out[k] = v
+            if spec_err is not None:
+                for k, v in self._err_extra(spec_err[0], spec_err[1]).items():
+                    out.setdefault(k, v)
             for key, value in self._delivery_flags(task).items():
                 out.setdefault(key, value)
             if task.pending_action is not None:
-                out["ed"] = False
+                if not preserve_pending_ed:
+                    out["ed"] = False
                 out.setdefault("err", "PENDING_OUTCOME_UNKNOWN")
             return out
 
@@ -392,10 +425,14 @@ class TaskEngine:
             out["auto_executed"] = auto_steps
         if extra:
             out.update(extra)
+        if spec_err is not None:
+            for k, v in self._err_extra(spec_err[0], spec_err[1]).items():
+                out.setdefault(k, v)
         for key, value in self._delivery_flags(task).items():
             out.setdefault(key, value)
         if task.pending_action is not None:
-            out["effect_delivered"] = False
+            if not preserve_pending_ed:
+                out["effect_delivered"] = False
             out.setdefault("error_code", "PENDING_OUTCOME_UNKNOWN")
         return out
 
@@ -456,6 +493,7 @@ class TaskEngine:
         return {
             "branch_count": len(next_specs),
             "facts_bytes": utf8_bytes(view_facts) if view_facts else 0,
+            "next_action_ids": [s.id for s in next_specs],
             "next_side_effects": [s.side_effect for s in next_specs],
             "next_idempotent": [s.idempotent for s in next_specs],
             "next_auto_eligible": [s.auto_eligible for s in next_specs],
@@ -576,7 +614,7 @@ class TaskEngine:
             if writing:
                 task.pending_action = None
                 self.store.save(task)
-        else:
+        elif not _is_contradictory_result(res) and not res.outcome_unknown:
             task.facts, task.scenario, task.obs = snapshot.facts, snapshot.scenario, snapshot.obs
         return res
 
@@ -589,7 +627,10 @@ class TaskEngine:
             if task.done or task.failed or task.pending_action is not None:
                 stop_reason = "terminal"
                 break
-            specs = self._available_specs(task)
+            specs, spec_err = self._inspect_specs(task)
+            if spec_err is not None:
+                stop_reason = "error"
+                break
             if len(specs) != 1 or not specs[0].auto_eligible:
                 stop_reason = "await_decision"
                 break
@@ -622,6 +663,9 @@ class TaskEngine:
             executed.append(spec.id)
             if task.done or task.failed:
                 stop_reason = "terminal"
+                break
+            if _is_contradictory_result(res) or res.outcome_unknown:
+                stop_reason = "error"
                 break
             if res.error_code or res.failed:
                 stop_reason = "error"
@@ -663,6 +707,91 @@ class TaskEngine:
             return
 
         prev = task.state
+        if _is_contradictory_result(res):
+            task.attempts += 1
+            task.last_effect_delivered = False
+            task.goal_verified = False
+            task.done = False
+            task.last_error_code = "CONTRADICTORY_RESULT"
+            task.last_dry_run = False
+            task.history.append({
+                "step": task.attempts,
+                "from": prev,
+                "action": spec.id,
+                "to": prev,
+                "auto": auto,
+                "side_effect": spec.side_effect,
+                "dry_run": False,
+                "effect_delivered": False,
+                "goal_verified": False,
+                "failed": False,
+                "progressed": False,
+                "error_code": "CONTRADICTORY_RESULT",
+                "summary": "contradictory transition result",
+            })
+            if self.history_limit is not None:
+                del task.history[:-self.history_limit]
+            self.store.log_trace({
+                "op": "act",
+                "task_id": task.task_id,
+                "from": prev,
+                "action": spec.id,
+                "to": prev,
+                "auto": auto,
+                "side_effect": spec.side_effect,
+                "dry_run": False,
+                "effect_delivered": False,
+                "goal_verified": False,
+                "failed": False,
+                "progressed": False,
+                "error_code": "CONTRADICTORY_RESULT",
+            })
+            return
+
+        if res.outcome_unknown:
+            err_code = res.error_code or "PENDING_OUTCOME_UNKNOWN"
+            task.attempts += 1
+            task.last_effect_delivered = False
+            task.goal_verified = False
+            task.done = False
+            task.last_error_code = err_code
+            task.last_dry_run = False
+            task.history.append({
+                "step": task.attempts,
+                "from": prev,
+                "action": spec.id,
+                "to": prev,
+                "auto": auto,
+                "side_effect": spec.side_effect,
+                "dry_run": False,
+                "effect_delivered": bool(res.effect_delivered),
+                "goal_verified": False,
+                "failed": False,
+                "progressed": False,
+                "outcome_unknown": True,
+                "error_code": err_code,
+                "summary": res.summary,
+            })
+            if self.history_limit is not None:
+                del task.history[:-self.history_limit]
+            self.store.log_trace({
+                "op": "act",
+                "task_id": task.task_id,
+                "from": prev,
+                "action": spec.id,
+                "to": prev,
+                "auto": auto,
+                "side_effect": spec.side_effect,
+                "dry_run": False,
+                "effect_delivered": bool(res.effect_delivered),
+                "goal_verified": False,
+                "failed": False,
+                "progressed": False,
+                "outcome_unknown": True,
+                "error_code": err_code,
+            })
+            return
+
         task.state = res.new_state
         task.attempts += 1
         if res.facts:
@@ -730,7 +859,7 @@ class TaskEngine:
 
     def actions(self, task_id: str, *, describe: bool = False) -> Dict[str, Any]:
         task = self.store.load(task_id)
-        specs = self._available_specs(task)
+        specs, spec_err = self._inspect_specs(task)
         entries = [{
             "id": s.id, "description": s.desc, "side_effect": s.side_effect,
             "idempotent": s.idempotent, "cost_class": s.cost_class,
@@ -741,15 +870,20 @@ class TaskEngine:
             "task_id": task.task_id, "state": task.state, "actions": entries
         }
         view.update(self._delivery_flags(task))
-        if task.pending_action is not None:
+        if spec_err is not None:
+            view.update(self._err_extra(spec_err[0], spec_err[1]))
+        elif task.pending_action is not None:
             view.update(self._err_extra("PENDING_OUTCOME_UNKNOWN", "verify pending outcome first"))
-        self.store.log_trace({
+        trace_ev: Dict[str, Any] = {
             "op": "actions",
             "task_id": task_id,
             "state": task.state,
             "branch_count": len(specs),
             "bytes": utf8_bytes(view),
-        })
+        }
+        if spec_err is not None:
+            trace_ev["error_code"] = spec_err[0]
+        self.store.log_trace(trace_ev)
         return view
 
     def act(self, task_id: str, action_id: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -787,7 +921,22 @@ class TaskEngine:
             })
             return view
 
-        specs = self._available_specs(task)
+        specs, spec_err = self._inspect_specs(task)
+        if spec_err is not None:
+            err_code, err_msg = spec_err
+            extra = self._err_extra(err_code, err_msg)
+            extra.update(self._delivery_flags(task, rejected=True))
+            view = self._view(task, extra=extra)
+            self.store.log_trace({
+                "op": "reject",
+                "task_id": task_id,
+                "state": task.state,
+                "action": action_id,
+                "error_code": err_code,
+                "bytes": utf8_bytes(view),
+            })
+            return view
+
         spec = next((s for s in specs if s.id == action_id), None)
         call_params = dict(params or {})
         if spec is None or not isinstance(call_params.get("dry_run", False), bool):
@@ -888,9 +1037,21 @@ class TaskEngine:
             return view
 
         # Commit explicit action transition BEFORE entering any follow-up auto_advance probe!
-        explicit_ed = bool(res.effect_delivered)
-        explicit_err = res.error_code
-        explicit_summary = res.summary
+        if _is_contradictory_result(res):
+            explicit_ed = False
+            explicit_err = "CONTRADICTORY_RESULT"
+            explicit_summary = "contradictory transition result"
+            preserve_pending_ed = False
+        elif res.outcome_unknown:
+            explicit_ed = bool(res.effect_delivered)
+            explicit_err = res.error_code or "PENDING_OUTCOME_UNKNOWN"
+            explicit_summary = res.summary
+            preserve_pending_ed = True
+        else:
+            explicit_ed = bool(res.effect_delivered)
+            explicit_err = res.error_code
+            explicit_summary = res.summary
+            preserve_pending_ed = False
         self._apply_transition(task, spec, res, auto=False)
         self.store.save(task)
 
@@ -908,7 +1069,12 @@ class TaskEngine:
             "error_code": explicit_err,
             "summary": explicit_summary,
         }
-        view = self._view(task, extra=self._flags_extra(resp_flags), auto_steps=auto_steps)
+        view = self._view(
+            task,
+            extra=self._flags_extra(resp_flags),
+            auto_steps=auto_steps,
+            preserve_pending_ed=preserve_pending_ed,
+        )
 
         ev = {
             "op": "resp",
@@ -1053,7 +1219,12 @@ class TaskEngine:
         else:
             task.facts.update(found)
         self.store.save(task)
-        view = self._view(task, extra={"discovered": found})
+        if self.fact_projector is not None:
+            projected = self.fact_projector(task)
+            discovered_view = {k: projected[k] for k in found if k in projected}
+        else:
+            discovered_view = found
+        view = self._view(task, extra={"discovered": discovered_view})
         self.store.log_trace({
             "op": "discover",
             "task_id": task_id,
