@@ -1083,7 +1083,7 @@ def run_x08_ticket_harness() -> Dict[str, Any]:
         "real_model_eval": False,
         "first_usable_seconds": None,
         "repair_rounds": None,
-        "out_of_sample_accuracy": passed_count / len(checklist),
+        "scripted_check_rate": passed_count / len(checklist),
         "duplicate_writes": duplicate_writes,
         "false_positives": false_positives,
         "checklist": checklist,

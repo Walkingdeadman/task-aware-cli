@@ -54,3 +54,7 @@ python3 -m examples.deploy_guard.task_cli create --scenario clean_deploy --dry-r
 ## 视觉读取预算
 
 `cost_class="vision"` 默认不自动推进。仅在可信只读适配器中同时声明 `safe_auto=True, side_effect="read", cost_class="vision", vision_budget=3`，且无显式门控时，允许自动读取。每次处理器调用最多尝试 3 帧，每帧必须通过 `params["capture"](read_one_frame)` 采集。超额调用在采集前返回 `VISION_BUDGET_EXHAUSTED`。响应 `vision` 和轨迹记录每次帧数与限额，`learn` 汇总 `vision_frames`。不要将自取截图、多帧读取或成本不明的代码标成受控读取。该接口不能隔离任意回调，超时仍需适配器落实。
+
+## 独立评分
+
+部署样例的预期由原始故障条件决定，名称只用于配对。可给评分器传入 `expected="deploy"` 或 `expected="rollback"`，不能将未授权的回滚计作上线。回归测试对四项布尔条件的 16 种组合改名、正序和逆序执行。跨域 X08 报告的 `scripted_check_rate` 为脚本检查通过率，不能代表真实模型的样本外准确率。

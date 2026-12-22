@@ -53,6 +53,24 @@ class TransferTests(unittest.TestCase):
         self.assertFalse(expected_outcome(sc, dict(sc, running_ver=sc["prev_version"])))
         self.assertTrue(expected_outcome(sc, dict(sc, running_ver=sc["prev_version"], rolled_back=True)))
 
+    def test_all_sixteen_condition_combinations_ignore_name_and_order(self):
+        from itertools import product
+        cases = []
+        for ix, (busy, missing, migration, broken) in enumerate(product((False, True), repeat=4)):
+            cases.append(dict(get_scenario("clean_deploy"), name=f"variant-{ix}",
+                              port_busy=busy, stale_pid=44 if busy else None,
+                              config_valid=not missing, missing_key="CONFIG" if missing else None,
+                              needs_migration=migration, new_version_broken=broken))
+        for order in (cases, cases[::-1]):
+            result, _ = run_task_aware(scenarios=order)
+            self.assertEqual(result.fixture_results, {s["name"]: True for s in cases})
+
+    def test_healthy_rollback_does_not_meet_deploy_only_target(self):
+        sc = get_scenario("bad_release_rollback")
+        env = dict(sc, running_ver=sc["prev_version"], rolled_back=True)
+        self.assertFalse(expected_outcome(sc, env, expected="deploy"))
+        self.assertTrue(expected_outcome(sc, env, expected="rollback"))
+
     def test_controlled_benchmark(self):
         full, _ = run_task_aware(auto=False, compact=False)
         compact, _ = run_task_aware(auto=False, compact=True)

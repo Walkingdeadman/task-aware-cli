@@ -141,7 +141,7 @@ class CrossDomainTransferTests(unittest.TestCase):
         self.assertIsNone(res["repair_rounds"])
         self.assertEqual(res["duplicate_writes"], 0)
         self.assertEqual(res["false_positives"], 0)
-        self.assertEqual(res["out_of_sample_accuracy"], 1.0)
+        self.assertEqual(res["scripted_check_rate"], 1.0)
         for dim in ("happy_path", "false_success", "legitimate_stop", "duplicate_write_prevention", "clean_error_reporting"):
             self.assertTrue(res["checklist"][dim]["passed"], msg=f"failed dimension: {dim}")
 

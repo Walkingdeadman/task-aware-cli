@@ -33,12 +33,16 @@ from examples.deploy_guard.stateless_cli import ATOMIC_TOOLS, run_atomic
 from examples.deploy_guard.task_cli import build_engine
 
 
-def expected_outcome(sc: dict, env: dict) -> bool:
+def expected_outcome(sc: dict, env: dict, *, expected: str | None = None) -> bool:
     """Check the simulated environment against the original fixture, independent of gv."""
-    rollback = sc["name"] == "bad_release_rollback"
-    expected = sc["prev_version"] if rollback else sc["target_version"]
+    if expected is None:
+        expected = "rollback" if sc["new_version_broken"] else "deploy"
+    if expected not in ("deploy", "rollback"):
+        raise ValueError("unknown expected outcome")
+    rollback = expected == "rollback"
+    version = sc["prev_version"] if rollback else sc["target_version"]
     return bool(
-        env.get("running_ver") == expected and env.get("config_valid") and not env.get("port_busy")
+        env.get("running_ver") == version and env.get("config_valid") and not env.get("port_busy")
         and bool(env.get("rolled_back")) == rollback
         and (rollback or not (env.get("needs_migration") or env.get("new_version_broken")))
     )
@@ -118,7 +122,7 @@ def run_stateless_baseline() -> RunReport:
     )
 
 
-def run_task_aware(*, auto: bool = True, compact: bool = True) -> tuple[RunReport, dict]:
+def run_task_aware(*, auto: bool = True, compact: bool = True, scenarios=SCENARIOS) -> tuple[RunReport, dict]:
     total_bytes = 0
     total_tokens = 0
     turns = 0
@@ -149,7 +153,7 @@ def run_task_aware(*, auto: bool = True, compact: bool = True) -> tuple[RunRepor
             ("state", "available_actions", "done", "goal_verified", "auto_executed")
         )
 
-        for idx, sc in enumerate(SCENARIOS):
+        for idx, sc in enumerate(scenarios):
             tid = f"T-{idx:08d}"
             resp = engine.create(f"Deploy {sc['name']}", scenario=dict(sc), task_id=tid)
             s = compact_json(resp)
@@ -190,7 +194,7 @@ def run_task_aware(*, auto: bool = True, compact: bool = True) -> tuple[RunRepor
     avg_cands = sum(candidates_seen) / len(candidates_seen) if candidates_seen else 1.0
     rep = RunReport(
         stage=f"Task-Aware CLI（{'紧凑' if compact else '完整'} / {'自动' if auto else '逐步'}）",
-        scenarios=len(SCENARIOS),
+        scenarios=len(scenarios),
         succeeded=succeeded,
         verified=verified,
         agent_turns=turns,
