@@ -1,0 +1,11 @@
+[
+  {"id":"ready","steps":[
+    {"input":{"phase":"complete","requested":"a","artifact":"a"},"expect":{"gv":true,"reason":"verified"}}
+  ]},
+  {"id":"wrong_artifact","steps":[
+    {"input":{"phase":"complete","requested":"a","artifact":"b"},"expect":{"gv":false,"reason":"missing_or_wrong_artifact"}}
+  ]},
+  {"id":"still_running","steps":[
+    {"input":{"phase":"queued","requested":"a","artifact":"a"},"expect":{"gv":false}}
+  ]}
+]
