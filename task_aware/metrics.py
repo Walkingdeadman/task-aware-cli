@@ -310,6 +310,7 @@ def analyze_trace(
     unverified_effects = 0
     unchecked = defaultdict(set)
     dry_run_count = 0
+    vision_frames = 0
     poll_count = 0
     poll_bytes = 0
     total_bytes = 0
@@ -319,7 +320,9 @@ def analyze_trace(
         tid = ev.get("task_id")
         if op == "verify" or (op == "act" and ev.get("goal_verified")):
             unchecked.pop(tid, None)
-        if op == "dry_run":
+        if op == "vision":
+            vision_frames += int(ev.get("frames", 0))
+        elif op == "dry_run":
             dry_run_count += 1
         elif op == "act":
             key = (ev.get("from", "?"), ev.get("action", "?"), ev.get("to", "?"))
@@ -385,6 +388,7 @@ def analyze_trace(
                     cc_tuple,
                     gate_tuple,
                     aid_tuple if aid_tuple else None,
+                    _as_tuple(ev.get("next_vision_budgets"), int),
                 ))
             if "facts_bytes" in ev:
                 facts_bytes_by_state[st].append(int(ev["facts_bytes"]))
@@ -420,6 +424,9 @@ def analyze_trace(
                     "evidence": f"observed {len(counts)}x with 1 destructive action",
                     "recommendation": f"Keep '{st}' manual (never auto_advance destructive actions).",
                 })
+            elif ("vision" in ccs and obs_auto and all(obs_auto)
+                  and not meta_missing and not meta_changed and not explicit_gates_by_state.get(st, False)):
+                continue
             elif "vision" in ccs or explicit_gates_by_state.get(st, False):
                 proposals.append({
                     "kind": "review_decision_gate",
@@ -524,6 +531,7 @@ def analyze_trace(
         "unverified_effects": unverified_effects,
         "dry_run_count": dry_run_count,
         "auto_loop_count": sum(auto_loops.values()),
+        "vision_frames": vision_frames,
         "poll_count": poll_count,
         "poll_bytes": poll_bytes,
         "total_bytes": total_bytes,

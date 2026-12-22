@@ -50,3 +50,7 @@ python3 -m examples.deploy_guard.task_cli create --scenario clean_deploy --dry-r
 创建任务时给引擎传入 `evidence_ttl=60`（秒，可选）。该策略随任务保存，重启后继续执行。写入前递增 `task.generation`，包括结果未知的写入。每次采集时绑定真实回读的代次和 Unix 秒时间。验证器返回例如 `{"ok": True, "stamp": {"generation": observed_generation, "at": captured_at}}`。严禁用验证时的当前时间和代次给旧缓存补戳。适配器负责统一时钟、验证目标和证据来源。
 
 启用后，处理器声称成功只会得到 `verify_required`，不能直接结案或重放。必须用 `verify` 检查同一代、写后、未过期的证据。缺失、未来、错代或过期的正例返回 `STATUS_MISSING`，不合并陈旧事实。写处理器返回非终态错误会保守地保留意图，需对账。默认不启用该策略。TTL 限制每次复验采信的证据年龄，`status` 只读取上次结果。
+
+## 视觉读取预算
+
+`cost_class="vision"` 默认不自动推进。仅在可信只读适配器中同时声明 `safe_auto=True, side_effect="read", cost_class="vision", vision_budget=3`，且无显式门控时，允许自动读取。每次处理器调用最多尝试 3 帧，每帧必须通过 `params["capture"](read_one_frame)` 采集。超额调用在采集前返回 `VISION_BUDGET_EXHAUSTED`。响应 `vision` 和轨迹记录每次帧数与限额，`learn` 汇总 `vision_frames`。不要将自取截图、多帧读取或成本不明的代码标成受控读取。该接口不能隔离任意回调，超时仍需适配器落实。

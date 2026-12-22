@@ -50,3 +50,30 @@ class AutomaticReads(unittest.TestCase):
             ActionSpec("danger", "", self.fail, escape=True)
         with self.assertRaises(TypeError):
             TransitionResult("s", retryable=1)
+
+    def test_budget_stops_before_extra_capture_and_reports_each_call(self):
+        def capture():
+            self.calls.append("frame")
+        def vision(t, params):
+            for _ in range(3):
+                params["capture"](capture)
+            return TransitionResult("end", goal_verified=True)
+        def spec(n, gated=False):
+            return ActionSpec("inspect", "", vision, side_effect="read", cost_class="vision",
+                              vision_budget=n, safe_auto=True, requires_explicit_gate=gated)
+        for action in (spec(0), spec(2, True)):
+            self.assertNotIn("auto", self.run_case(lambda t: [action]))
+        self.assertFalse(self.calls)
+        v = self.run_case(lambda t: [spec(2)])
+        self.assertEqual(v["err"], "VISION_BUDGET_EXHAUSTED")
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(v["vision"], [{"action": "inspect", "frames": 2, "vision_budget": 2}])
+        self.assertTrue(self.run_case(lambda t: [spec(3)])["gv"])
+        e = TaskEngine(self.store, "s", lambda t: [spec(2)], self.fail, auto_advance=False)
+        tid = e.create("check")["id"]
+        self.assertEqual(e.act(tid, "inspect")["vision"][0]["frames"], 2)
+        self.assertEqual(e.learn()["vision_frames"], 7)
+        with self.assertRaises(ValueError):
+            ActionSpec("write", "", vision, cost_class="vision", vision_budget=1)
+        with self.assertRaises(ValueError):
+            spec(True)

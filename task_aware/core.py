@@ -71,6 +71,7 @@ class ActionSpec:
     requires_explicit_gate: bool = False
     escape: bool = False
     params: Optional[ParamSpec] = None
+    vision_budget: int = 0
 
     def __post_init__(self) -> None:
         if self.side_effect not in VALID_SIDE_EFFECTS:
@@ -79,6 +80,10 @@ class ActionSpec:
             raise ValueError(f"invalid cost_class: {self.cost_class!r}")
         if not all(isinstance(v, bool) for v in (self.safe_auto, self.idempotent, self.requires_explicit_gate, self.escape)):
             raise TypeError("action safety flags must be booleans")
+        if type(self.vision_budget) is not int or self.vision_budget < 0:
+            raise ValueError("vision_budget must be a non-negative integer")
+        if self.vision_budget and (self.side_effect != "read" or self.cost_class != "vision"):
+            raise ValueError("only visual reads may have a frame budget")
         if self.params is not None and not isinstance(self.params, ParamSpec):
             raise TypeError("params must be a ParamSpec")
         if self.escape and self.side_effect != "read":
@@ -90,7 +95,7 @@ class ActionSpec:
     def auto_eligible(self) -> bool:
         if self.params is not None or self.escape or not self.safe_auto or self.side_effect == "destructive":
             return False
-        if self.requires_explicit_gate or self.cost_class == "vision":
+        if self.requires_explicit_gate or (self.cost_class == "vision" and not self.vision_budget):
             return False
         if self.side_effect == "write" and not self.idempotent:
             return False
@@ -175,6 +180,8 @@ class TaskState:
     evidence_since: float = 0
     evidence_ttl: Optional[float] = None
     verify_required: bool = False
+    # Per-response cost, deliberately excluded from snapshots.
+    frame_usage: List[Dict[str, Any]] = field(default_factory=list, init=False)
 
     def accepts_stamp(self, stamp: Any) -> bool:
         if not isinstance(stamp, dict):
@@ -488,6 +495,8 @@ class TaskEngine:
     ) -> Dict[str, Any]:
         specs, spec_err = _inspected if _inspected is not None else self._inspect_specs(task)
         view_facts = self.fact_projector(task) if self.fact_projector is not None else task.facts
+        if task.frame_usage:
+            extra = {**(extra or {}), "vision": task.frame_usage}
         if self.compact_output:
             out: Dict[str, Any] = {
                 "id": task.task_id,
@@ -617,6 +626,7 @@ class TaskEngine:
             "next_idempotent": [s.idempotent for s in next_specs],
             "next_auto_eligible": [s.auto_eligible for s in next_specs],
             "next_cost_classes": [s.cost_class for s in next_specs],
+            "next_vision_budgets": [s.vision_budget for s in next_specs],
             "next_explicit_gates": [s.requires_explicit_gate or s.escape or s.params is not None for s in next_specs],
         }
 
@@ -742,8 +752,7 @@ class TaskEngine:
             if spec.side_effect != "read" or not spec.auto_eligible:
                 break
             plan.append(spec.id)
-            probe = spec.preview or spec.handler
-            res = probe(copy.deepcopy(task), {"dry_run": True})
+            res = self._invoke(task, spec, copy.deepcopy(task), {"dry_run": True}, preview=True, log=False)
             if not _is_valid_state_name(res.new_state) or _is_contradictory_result(res):
                 extra.update(self._err_extra("INVALID_PREVIEW", "invalid read result"))
                 break
@@ -766,6 +775,33 @@ class TaskEngine:
             "pk": progress_key,
         })
 
+    def _invoke(self, task, spec, snapshot, params, *, preview=False, log=True):
+        handler = spec.preview if preview and spec.preview else spec.handler
+        if not spec.vision_budget:
+            return handler(snapshot, params)
+
+        class BudgetExceeded(Exception):
+            pass
+
+        count = 0
+
+        def capture(read_one, *args, **kwargs):
+            nonlocal count
+            if count >= spec.vision_budget:
+                raise BudgetExceeded
+            count += 1
+            return read_one(*args, **kwargs)
+
+        try:
+            return handler(snapshot, {**params, "capture": capture})
+        except BudgetExceeded:
+            return TransitionResult(task.state, effect_delivered=False, error_code="VISION_BUDGET_EXHAUSTED")
+        finally:
+            usage = {"action": spec.id, "frames": count, "vision_budget": spec.vision_budget}
+            task.frame_usage.append(usage)
+            if log:
+                self.store.log_trace({"op": "vision", "task_id": task.task_id, **usage})
+
     def _execute(self, task: TaskState, spec: ActionSpec, params: Dict[str, Any]) -> TransitionResult:
         """Use the same write-ahead and snapshot rules for explicit and automatic actions."""
         writing = spec.side_effect in ("write", "destructive")
@@ -783,7 +819,7 @@ class TaskEngine:
             }
             self.store.save(task)
         snapshot = copy.deepcopy(task)
-        res = spec.handler(snapshot, params)
+        res = self._invoke(task, spec, snapshot, params)
         if task.evidence_ttl is not None and not res.dry_run:
             if writing:
                 task.evidence_since = time.time()
@@ -1106,6 +1142,7 @@ class TaskEngine:
             "idempotent": s.idempotent, "cost_class": s.cost_class,
             "requires_explicit_gate": s.requires_explicit_gate,
             **({"escape": True} if s.escape else {}),
+            **({"vision_budget": s.vision_budget} if s.vision_budget else {}),
             **({"params": list(s.params.names), "required": list(s.params.required),
                 "scope": list(s.params.scope), "aliases": s.params.aliases} if s.params else {}),
             "auto_eligible": s.auto_eligible, "can_preview": s.preview is not None or s.side_effect == "read",
@@ -1259,8 +1296,7 @@ class TaskEngine:
         if task.write_locked:
             # Diagnostics cannot commit a transition, release a write, or auto-chain.
             assert spec.side_effect == "read"
-            probe = spec.preview if requested_dry and spec.preview else spec.handler
-            result = probe(copy.deepcopy(task), call_params)
+            result = self._invoke(task, spec, copy.deepcopy(task), call_params, preview=requested_dry)
             extra = dict(resolved)
             if requested_dry or result.dry_run:
                 extra["dry" if self.compact_output else "dry_run"] = True
@@ -1277,21 +1313,8 @@ class TaskEngine:
 
         # NEVER call a write/destructive execution handler on dry_run!
         if requested_dry:
-            if spec.preview is not None:
-                snapshot = copy.deepcopy(task)
-                raw = spec.preview(snapshot, call_params)
-                res = TransitionResult(
-                    new_state=raw.new_state,
-                    effect_delivered=False,
-                    goal_verified=False,
-                    summary=raw.summary,
-                    error_code=raw.error_code,
-                    dry_run=True,
-                    failed=False,
-                )
-            elif spec.side_effect == "read":
-                snapshot = copy.deepcopy(task)
-                raw = spec.handler(snapshot, call_params)
+            if spec.preview is not None or spec.side_effect == "read":
+                raw = self._invoke(task, spec, copy.deepcopy(task), call_params, preview=True)
                 res = TransitionResult(
                     new_state=raw.new_state,
                     effect_delivered=False,
