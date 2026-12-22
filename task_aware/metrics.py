@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import statistics
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Dict, List
@@ -19,6 +18,107 @@ def approx_tokens(text_or_bytes: str | int) -> int:
     cjk = sum(1 for c in text_or_bytes if "\u4e00" <= c <= "\u9fff")
     other = len(text_or_bytes) - cjk
     return max(1, round(cjk / 1.4 + other / 3.8))
+
+
+_HUGE_FLOAT_THRESHOLD = 1e300
+_HUGE_INT_THRESHOLD = 10**300
+
+
+def _log10_positive(val: int | float) -> float:
+    """Compute log10(val) for positive ints/floats without overflowing float."""
+    if isinstance(val, int):
+        bits = val.bit_length()
+        if bits <= 1000:
+            return math.log10(val)
+        shift = bits - 53
+        return math.log10(val >> shift) + shift * math.log10(2)
+    return math.log10(val)
+
+
+def _format_log10(log10_val: float, decimals: int = 2) -> str:
+    exp = math.floor(log10_val)
+    mantissa = 10.0 ** (log10_val - exp)
+    if round(mantissa, decimals) >= 10.0:
+        mantissa /= 10.0
+        exp += 1
+    return f"{mantissa:.{decimals}f}e+{exp}" if exp >= 0 else f"{mantissa:.{decimals}f}e{exp}"
+
+
+def _safe_space_value(val: int | float) -> float | str:
+    if isinstance(val, int):
+        if val <= 0:
+            return 0.0
+        if val < _HUGE_INT_THRESHOLD:
+            return round(float(val), 2)
+        return _format_log10(_log10_positive(val), decimals=2)
+    if not math.isfinite(val) or val >= _HUGE_FLOAT_THRESHOLD:
+        if val > 0 and math.isfinite(val):
+            return _format_log10(math.log10(val), decimals=2)
+        return "inf" if val > 0 else "0.0"
+    return round(val, 2)
+
+
+def _safe_space_ratio_int(total: int, count: int) -> float | str:
+    if total <= 0:
+        return 0.0
+    if total < _HUGE_INT_THRESHOLD * count:
+        try:
+            val = total / count
+            if math.isfinite(val) and val < _HUGE_FLOAT_THRESHOLD:
+                return round(val, 2)
+        except OverflowError:
+            pass
+    return _format_log10(_log10_positive(total) - math.log10(count), decimals=2)
+
+
+def _safe_pow_space(base: float, exp: float) -> float | str:
+    try:
+        val = base ** exp
+        if math.isfinite(val) and val < _HUGE_FLOAT_THRESHOLD:
+            return round(val, 2)
+    except OverflowError:
+        pass
+    return _format_log10(exp * math.log10(base), decimals=2)
+
+
+def _ratio_from_log10(num_log10: float, den_log10: float) -> float | str:
+    diff = num_log10 - max(0.0, den_log10)
+    if diff >= 300.0:
+        return _format_log10(diff, decimals=1)
+    if diff <= -300.0:
+        return 0.0
+    val = 10.0 ** diff
+    if not math.isfinite(val) or val >= _HUGE_FLOAT_THRESHOLD:
+        return _format_log10(diff, decimals=1)
+    return round(val, 1)
+
+
+def _safe_search_space_ratio(
+    base_val: float | str,
+    cand_val: float | str,
+    base_log10: float,
+    cand_log10: float,
+) -> float | str:
+    if isinstance(base_val, (int, float)) and isinstance(cand_val, (int, float)):
+        try:
+            ratio = base_val / max(1.0, cand_val)
+            if math.isfinite(ratio) and ratio < _HUGE_FLOAT_THRESHOLD:
+                return round(ratio, 1)
+        except OverflowError:
+            pass
+    return _ratio_from_log10(base_log10, cand_log10)
+
+
+def _reduction_pct(base_val: int, cand_val: int) -> float | None:
+    if base_val == 0:
+        return 0.0 if cand_val == 0 else None
+    return round((1 - cand_val / base_val) * 100, 1)
+
+
+def _as_tuple(val: Any, cast: Any) -> tuple[Any, ...] | None:
+    if isinstance(val, (list, tuple)):
+        return tuple(cast(x) for x in val)
+    return None
 
 
 @dataclass
@@ -45,6 +145,35 @@ class RunReport:
     notes: List[str] = field(default_factory=list)
     # Stable fixture ID -> independently checked correct outcome (including safe stops).
     fixture_results: Dict[str, bool] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        int_fields = (
+            "scenarios",
+            "succeeded",
+            "verified",
+            "agent_turns",
+            "cli_calls",
+            "auto_steps",
+            "total_output_bytes",
+            "total_output_tokens",
+            "errors_caught",
+            "false_positives",
+            "expected_negatives",
+            "correctly_blocked",
+        )
+        for name in int_fields:
+            val = getattr(self, name)
+            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                raise ValueError(f"{name} must be a non-negative integer, got {val!r}")
+        if self.per_task_search_spaces is not None:
+            for val in self.per_task_search_spaces:
+                if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                    raise ValueError(f"per_task_search_spaces entries must be non-negative integers, got {val!r}")
+        if self.expected_negatives > 0 and self.verified + self.correctly_blocked > self.scenarios:
+            raise ValueError(
+                f"verified ({self.verified}) + correctly_blocked ({self.correctly_blocked}) "
+                f"exceeds scenarios ({self.scenarios})"
+            )
 
     @property
     def success_rate(self) -> float:
@@ -74,18 +203,44 @@ class RunReport:
     def avg_tokens_per_task(self) -> float:
         return self.total_output_tokens / self.scenarios if self.scenarios else 0.0
 
-    @property
-    def search_space(self) -> float:
+    def _log10_mean_space(self) -> float:
         if self.per_task_search_spaces:
-            return round(sum(self.per_task_search_spaces) / len(self.per_task_search_spaces), 2)
+            total = sum(self.per_task_search_spaces)
+            if total <= 0:
+                return 0.0
+            return _log10_positive(total) - math.log10(len(self.per_task_search_spaces))
         if self.avg_actual_search_space is not None:
-            return round(max(1.0, self.avg_actual_search_space), 2)
-        return round(max(1.0, self.avg_candidates_per_turn) ** max(1.0, self.avg_turns), 2)
+            return math.log10(max(1.0, self.avg_actual_search_space))
+        return max(1.0, self.avg_turns) * math.log10(max(1.0, self.avg_candidates_per_turn))
+
+    def _log10_median_space(self) -> float:
+        if self.per_task_search_spaces:
+            vals = sorted(self.per_task_search_spaces)
+            mid = len(vals) // 2
+            if len(vals) % 2 == 1:
+                return _log10_positive(vals[mid]) if vals[mid] > 0 else 0.0
+            total = vals[mid - 1] + vals[mid]
+            if total <= 0:
+                return 0.0
+            return _log10_positive(total) - math.log10(2)
+        return self._log10_mean_space()
 
     @property
-    def median_search_space(self) -> float:
+    def search_space(self) -> float | str:
         if self.per_task_search_spaces:
-            return round(float(statistics.median(self.per_task_search_spaces)), 2)
+            return _safe_space_ratio_int(sum(self.per_task_search_spaces), len(self.per_task_search_spaces))
+        if self.avg_actual_search_space is not None:
+            return _safe_space_value(max(1.0, self.avg_actual_search_space))
+        return _safe_pow_space(max(1.0, self.avg_candidates_per_turn), max(1.0, self.avg_turns))
+
+    @property
+    def median_search_space(self) -> float | str:
+        if self.per_task_search_spaces:
+            vals = sorted(self.per_task_search_spaces)
+            mid = len(vals) // 2
+            if len(vals) % 2 == 1:
+                return _safe_space_value(vals[mid])
+            return _safe_space_ratio_int(vals[mid - 1] + vals[mid], 2)
         return self.search_space
 
 
@@ -106,9 +261,12 @@ def analyze_trace(
     branches_by_state: Dict[str, List[int]] = defaultdict(list)
     side_effects_by_state: Dict[str, set[str]] = defaultdict(set)
     idempotent_by_state: Dict[str, List[bool]] = defaultdict(list)
-    already_auto_by_state: Dict[str, List[bool]] = defaultdict(list)
+    obs_auto_by_state: Dict[str, List[bool]] = defaultdict(list)
     cost_classes_by_state: Dict[str, set[str]] = defaultdict(set)
     explicit_gates_by_state: Dict[str, bool] = defaultdict(bool)
+    action_ids_by_state: Dict[str, set[tuple[str, ...] | None]] = defaultdict(set)
+    meta_sigs_by_state: Dict[str, set[tuple[Any, ...]]] = defaultdict(set)
+    meta_missing_by_state: Dict[str, bool] = defaultdict(bool)
     facts_bytes_by_state: Dict[str, List[int]] = defaultdict(list)
     stalled_states = Counter()
     auto_loops = Counter()
@@ -139,18 +297,38 @@ def analyze_trace(
                 bytes_by_state[st].append(int(ev["bytes"]))
             if op in ("verify", "discover") and ev.get("error_code"):
                 failures[(st, ev["error_code"])] += 1
-            if "branch_count" in ev:
-                branches_by_state[st].append(int(ev["branch_count"]))
-            for se in ev.get("next_side_effects") or []:
-                side_effects_by_state[st].add(str(se))
-            for idem in ev.get("next_idempotent") or []:
-                idempotent_by_state[st].append(bool(idem))
-            for ae in ev.get("next_auto_eligible") or []:
-                already_auto_by_state[st].append(bool(ae))
-            for cc in ev.get("next_cost_classes") or []:
-                cost_classes_by_state[st].add(str(cc))
-            if any(bool(g) for g in (ev.get("next_explicit_gates") or [])):
+            se_tuple = _as_tuple(ev.get("next_side_effects"), str)
+            idem_tuple = _as_tuple(ev.get("next_idempotent"), bool)
+            ae_tuple = _as_tuple(ev.get("next_auto_eligible"), bool)
+            cc_tuple = _as_tuple(ev.get("next_cost_classes"), str)
+            gate_tuple = _as_tuple(ev.get("next_explicit_gates"), bool)
+            aid_tuple = _as_tuple(ev.get("next_action_ids"), str)
+            for se in se_tuple or ():
+                side_effects_by_state[st].add(se)
+            for idem in idem_tuple or ():
+                idempotent_by_state[st].append(idem)
+            for cc in cc_tuple or ():
+                cost_classes_by_state[st].add(cc)
+            if gate_tuple and any(gate_tuple):
                 explicit_gates_by_state[st] = True
+            if "next_action_ids" in ev:
+                action_ids_by_state[st].add(aid_tuple)
+            if "branch_count" in ev:
+                bc = int(ev["branch_count"])
+                branches_by_state[st].append(bc)
+                if bc > 0 and (not se_tuple or len(se_tuple) != bc):
+                    meta_missing_by_state[st] = True
+                if aid_tuple is not None and bc > 0 and len(aid_tuple) != bc:
+                    meta_missing_by_state[st] = True
+                obs_auto_by_state[st].append(bool(ae_tuple) and len(ae_tuple) == bc and all(ae_tuple))
+                meta_sigs_by_state[st].add((
+                    se_tuple if se_tuple else None,
+                    idem_tuple,
+                    ae_tuple,
+                    cc_tuple,
+                    gate_tuple,
+                    aid_tuple if aid_tuple else None,
+                ))
             if "facts_bytes" in ev:
                 facts_bytes_by_state[st].append(int(ev["facts_bytes"]))
             if ev.get("auto_stop_reason") in ("no_progress_cycle", "budget_exhausted"):
@@ -164,13 +342,21 @@ def analyze_trace(
         if counts and max(counts) == 1 and len(counts) >= 2:
             if st in stalled_state_names:
                 continue
-            aes = already_auto_by_state.get(st, [])
-            if aes and all(aes):
-                continue
             ses = side_effects_by_state.get(st, set())
             idems = idempotent_by_state.get(st, [])
             ccs = cost_classes_by_state.get(st, set())
-            if "vision" in ccs or explicit_gates_by_state.get(st, False):
+            obs_auto = obs_auto_by_state.get(st, [])
+            meta_missing = meta_missing_by_state.get(st, False)
+            meta_changed = len(meta_sigs_by_state.get(st, set())) > 1 or len(action_ids_by_state.get(st, set())) > 1
+            if "destructive" in ses:
+                proposals.append({
+                    "kind": "require_explicit_decision",
+                    "state": st,
+                    "side_effect": "destructive",
+                    "evidence": f"observed {len(counts)}x with 1 destructive action",
+                    "recommendation": f"Keep '{st}' manual (never auto_advance destructive actions).",
+                })
+            elif "vision" in ccs or explicit_gates_by_state.get(st, False):
                 proposals.append({
                     "kind": "review_decision_gate",
                     "state": st,
@@ -178,13 +364,16 @@ def analyze_trace(
                     "evidence": f"observed {len(counts)}x with 1 gated/vision action",
                     "recommendation": f"Keep '{st}' behind an explicit decision gate (read-only does not mean free to auto-advance).",
                 })
-            elif "destructive" in ses:
+            elif obs_auto and all(obs_auto) and not meta_missing and not meta_changed:
+                continue
+            elif meta_missing or meta_changed:
+                reason = "changed" if meta_changed else "missing/incomplete"
                 proposals.append({
                     "kind": "require_explicit_decision",
                     "state": st,
-                    "side_effect": "destructive",
-                    "evidence": f"observed {len(counts)}x with 1 destructive action",
-                    "recommendation": f"Keep '{st}' manual (never auto_advance destructive actions).",
+                    "side_effect": ",".join(sorted(ses)) or "unknown",
+                    "evidence": f"observed {len(counts)}x with {reason} action metadata",
+                    "recommendation": f"Keep '{st}' manual until action metadata is complete and consistent across observations.",
                 })
             elif ses == {"read"}:
                 proposals.append({
@@ -332,11 +521,21 @@ def compare_stages(reports: List[RunReport]) -> Dict[str, Any]:
             for r in reports
         ],
         "improvement_vs_baseline": {
-            "token_reduction_pct": round((1 - candidate.total_output_tokens / max(1, base.total_output_tokens)) * 100, 1),
-            "bytes_reduction_pct": round((1 - candidate.total_output_bytes / max(1, base.total_output_bytes)) * 100, 1),
-            "turn_reduction_pct": round((1 - candidate.agent_turns / max(1, base.agent_turns)) * 100, 1),
-            "median_search_space_ratio": round(base.median_search_space / max(1.0, candidate.median_search_space), 1),
-            "mean_search_space_ratio": round(base.search_space / max(1.0, candidate.search_space), 1),
+            "token_reduction_pct": _reduction_pct(base.total_output_tokens, candidate.total_output_tokens),
+            "bytes_reduction_pct": _reduction_pct(base.total_output_bytes, candidate.total_output_bytes),
+            "turn_reduction_pct": _reduction_pct(base.agent_turns, candidate.agent_turns),
+            "median_search_space_ratio": _safe_search_space_ratio(
+                base.median_search_space,
+                candidate.median_search_space,
+                base._log10_median_space(),
+                candidate._log10_median_space(),
+            ),
+            "mean_search_space_ratio": _safe_search_space_ratio(
+                base.search_space,
+                candidate.search_space,
+                base._log10_mean_space(),
+                candidate._log10_mean_space(),
+            ),
             "verify_rate_delta": verify_delta,
             "verify_rate_regression": verify_regressed,
             "accuracy_delta": accuracy_delta,
@@ -352,7 +551,9 @@ def compare_stages(reports: List[RunReport]) -> Dict[str, Any]:
     }
 
 
-def _fmt_space(val: float) -> str:
+def _fmt_space(val: float | str) -> str:
+    if isinstance(val, str):
+        return val
     return f"{val:,.0f}" if val >= 100 else f"{val:.2f}"
 
 
