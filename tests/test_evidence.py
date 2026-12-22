@@ -30,6 +30,8 @@ class EvidenceTests(unittest.TestCase):
         v = e.act(tid, "send")
         self.assertTrue(v["verify_required"])
         self.assertFalse(v["ok"] or v["gv"] or v["acts"])
+        self.assertNotIn("can_close", v)
+        self.assertEqual(e.close(tid, reason="no query", evidence="ref")["err"], "NO_ACCEPTED_ACTION")
         self.assertEqual(self.writes, [1])
         e = self.engine(ttl=None)
         self.assertEqual(e.act(tid, "send")["err"], "VERIFY_REQUIRED")

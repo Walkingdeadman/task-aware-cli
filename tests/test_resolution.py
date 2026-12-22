@@ -1,8 +1,10 @@
 """Unknown, accepted, and verified are distinct across process restarts."""
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 from task_aware import ActionSpec, TaskEngine, TaskStore, TransitionResult
+from task_aware.core import utf8_bytes
 
 
 class ResolutionTests(unittest.TestCase):
@@ -71,3 +73,87 @@ class ResolutionTests(unittest.TestCase):
         v = self.engine().resolve_pending("t", self.writes[0], delivered=False, evidence="never received")
         self.assertEqual(v["acts"], ["send", "diag"])
         self.assertFalse(v["gv"] or v["ed"])
+
+    def test_close_is_explicit_and_survives_restart_without_success(self):
+        e = self.engine()
+        pin = self.writes[0]
+        e.resolve_pending("t", pin, delivered=True, evidence="receipt")
+        for v in (e.verify("t"), e.resume("t"), e.status("t"), e.actions("t")):
+            self.assertTrue(v["can_close"])
+            self.assertEqual(v["acts"], ["diag"])
+        self.assertEqual(e.act("t", "close")["err"], "ACCEPTED_UNVERIFIED")
+        e.history_limit = 1
+        v = e.close("t", reason=" 无查询接口 ", evidence=" case-42 ")
+        trace = e.store.read_trace()
+        self.assertEqual((trace[-1]["op"], trace[-1]["bytes"]), ("close", utf8_bytes(v)))
+        self.assertNotIn("case-42", str(trace))
+        self.assertEqual(e.learn()["total_bytes"], sum(ev.get("bytes", 0) for ev in trace))
+        for view in (v, self.engine().status("t"), self.engine().resume("t"),
+                     self.engine().create("submit", task_id="t")):
+            self.assertTrue(view["closed"])
+            self.assertNotIn("can_close", view)
+            self.assertEqual((view["outcome"], view["closed_reason"]), ("closed_unverified", "无查询接口"))
+            self.assertEqual((view["accepted"], view["pin"], view["acts"]), ("send", pin, []))
+            self.assertEqual((view["ed"], view["gv"], view["ok"]), (True, False, False))
+            self.assertNotIn("case-42", str(view))
+        full = self.engine(False).resume("t")
+        self.assertEqual(full["accepted_action"]["id"], pin)
+        self.assertTrue(full["closed"] and full["effect_delivered"])
+        self.assertFalse(full["done"] or full["goal_verified"] or full["failed"])
+        self.assertEqual(full["available_actions"], [])
+        task = e.store.load("t")
+        self.assertTrue(task.terminal and task.write_locked)
+        self.assertEqual((len(task.history), task.history[-1]["summary"]), (1, "case-42"))
+        self.assertEqual(task.history[-1]["intent_id"], pin)
+        self.assertEqual(self.writes, [pin])
+
+    def test_close_requires_acceptance_and_nonempty_reason_and_evidence(self):
+        e = self.engine()
+
+        def rejected(code, reason="end", evidence="ref"):
+            before = e.store.load("t").to_dict()
+            self.assertEqual(e.close("t", reason=reason, evidence=evidence)["err"], code)
+            self.assertEqual(e.store.load("t").to_dict(), before)
+
+        rejected("NO_ACCEPTED_ACTION")
+        self.assertNotIn("can_close", e.status("t"))
+        e.resolve_pending("t", self.writes[0], delivered=True, evidence="receipt")
+        for bad in (None, True, 0, "", "  "):
+            rejected("INVALID_CLOSE_REASON", reason=bad)
+            rejected("INSUFFICIENT_EVIDENCE", evidence=bad)
+        self.confirmed = True
+        self.assertTrue(e.verify("t")["ok"])
+        rejected("TASK_ALREADY_TERMINAL")
+        self.assertTrue(e.resume("t")["gv"])
+
+    def test_close_is_durable_if_trace_append_fails(self):
+        e = self.engine()
+        e.resolve_pending("t", self.writes[0], delivered=True, evidence="receipt")
+        e.store.log_trace = Mock(side_effect=OSError("trace unavailable"))
+        with self.assertRaises(OSError):
+            e.close("t", reason="no query API", evidence="ref")
+        recovered = self.engine(False).resume("t")
+        self.assertTrue(recovered["closed"])
+        self.assertEqual(recovered["last_step"]["summary"], "ref")
+        self.assertEqual(self.engine().act("t", "send")["err"], "TASK_ALREADY_TERMINAL")
+        self.assertEqual(len(self.writes), 1)
+
+    def test_closed_intent_cannot_be_rewritten_or_revived_by_late_probes(self):
+        e = self.engine(False)
+        pin = self.writes[0]
+        e.resolve_pending("t", pin, delivered=True, evidence="receipt")
+        self.assertTrue(e.close("t", reason="final", evidence="ref")["closed"])
+        e = self.engine()
+        before = e.store.load("t").to_dict()
+        e.verifier = Mock(return_value=(True, "late", {}))
+        e.discoverer = Mock(return_value={"late": True})
+        for v in (e.act("t", "send"), e.act("t", "diag"), e.verify("t"), e.discover("t"),
+                  e.close("t", reason="replace", evidence="other"),
+                  e.resolve_pending("t", pin, delivered=False, evidence="late")):
+            self.assertEqual(v["err"], "TASK_ALREADY_TERMINAL")
+            self.assertFalse(v["ok"] or v["gv"] or v["acts"])
+        self.assertEqual(e.actions("t", describe=True)["acts"], [])
+        e.verifier.assert_not_called()
+        e.discoverer.assert_not_called()
+        self.assertEqual(e.store.load("t").to_dict(), before)
+        self.assertEqual(self.writes, [pin])

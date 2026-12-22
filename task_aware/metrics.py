@@ -342,7 +342,8 @@ def analyze_trace(
                 b = int(ev["bytes"])
                 bytes_by_state[st].append(b)
                 total_bytes += b
-        elif op in ("resp", "create", "create_replay", "status", "actions", "verify", "resume", "discover"):
+        elif op in ("resp", "create", "create_replay", "status", "actions", "verify", "resume",
+                    "discover", "reconcile_pending", "close"):
             st = ev.get("state", "?")
             is_poll = op in ("actions", "create_replay")
             if is_poll:

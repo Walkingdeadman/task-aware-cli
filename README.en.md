@@ -91,7 +91,8 @@ python3 -m examples.deploy_guard.task_cli learn --min-errors 2 --bytes-threshold
 Only simulated local state changes. Repeating the same ID and initial inputs retrieves the existing task. Changed inputs return `TASK_ID_CONFLICT`. Choose a new ID to start over.
 
 - `ok` means the goal is complete. Track command execution separately. Use `ParamSpec` for explicit write scopes. Pass `evidence_ttl` in seconds when creating strict tasks. Independent verification then requires a fresh `stamp` with matching `generation` and capture time `at` in Unix seconds.
-- While a receipt is pending, only declared read diagnostics are available. Use `resolve_pending(tid, pin, delivered=True, evidence=ref)` after authoritative confirmation. The task remains write-locked until verified. Only proof of nonacceptance permits `delivered=False`.
+- While a receipt is pending, only declared read diagnostics are available. Use `resolve_pending(tid, pin, delivered=True, evidence=ref)` after authoritative confirmation. Only proof of nonacceptance permits `delivered=False`.
+- Accepted writes stay locked. When verification is impossible and `can_close=true`, a trusted adapter can call `engine.close(tid, reason=why, evidence=ref)` to stop tracking permanently. The task is terminal with `closed=true`, `ok=false` and `gv=false`.
 - `ed` indicates confirmed action delivery and `gv` indicates a verified goal. A pending write has an unknown outcome. Check downstream state before any retry. Fresh evidence can prove the goal even without an acknowledgement.
 - `acts` lists legal choices. Use `actions --describe` for side effects, idempotency, cost and preview support. Destructive operations, non-idempotent writes and explicitly gated actions never run automatically.
 - `--dry-run` uses a separate preview or read-only probe. Writes without a preview return `DRY_RUN_UNSUPPORTED`.

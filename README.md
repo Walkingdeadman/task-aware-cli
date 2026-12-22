@@ -105,6 +105,7 @@ python3 -m examples.deploy_guard.task_cli --no-auto act preview deploy --dry-run
 ```
 
 - `ok` 表示任务目标已达成。宿主命令的执行状态请另记为 `exec_ok`。`accepted` 表示下游已受理，目标仍需验证，不能重新提交。
+- 已受理但无法继续核验时，可信适配器可[凭理由和证据显式收尾](docs/CONTRACTS.md#已受理无法继续核验)。`closed=true` 表示停止跟踪，`ok` 和 `gv` 仍为假。
 - `ed` 表示动作下发已确认，`gv` 表示目标已验证。拒绝执行和预演的 `ed` 为假。看到 `pending` 时，结果未知，先核对下游，禁止直接重试。即使回执丢失，仍可凭新证据得到 `gv=true`。
 - `acts` 只列当前合法动作。`actions --describe` 按需给出副作用、幂等性、成本与预演支持。破坏性操作、非幂等写入和显式门控动作不会自动推进。
 - `--dry-run` 只调用独立预演或只读探测。没有预演实现的写动作返回 `DRY_RUN_UNSUPPORTED`。任务处理器负责 I/O 超时、验证依据与证据有效期。

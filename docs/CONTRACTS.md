@@ -28,6 +28,20 @@ python3 -m examples.deploy_guard.task_cli create --scenario clean_deploy --dry-r
 
 仅由可信适配器执行对账。传入经核实、可公开记录的证据引用，勿把任意模型文本当作下游证明。ID 不符或证据为空均拒绝。查询无记录可能源于索引延迟，不足以证明从未受理。
 
+### 已受理，无法继续核验
+
+例如下游只提供受理回执，没有结果查询接口。若仍可能拿到结果，保留任务，稍后调用 `verify`。决定永久停止跟踪时，可信适配器可在 `status` 或 `resume` 返回 `can_close=true` 后显式收尾。
+
+```python
+view = engine.close(tid, reason="下游不提供结果查询", evidence="receipt-42")
+assert view["closed"] and view["ed"] and not view["gv"] and not view["ok"]
+```
+
+- 理由和证据引用都必须是非空字符串。理由会显示在 `closed_reason` 中，证据引用写入快照历史，完整模式的 `resume` 可见。两者都请使用脱敏内容。
+- `close` 不加入 `acts`，自动链不会替用户作决定。结果未知的 `pending` 和仅有处理器自报成功的 `verify_required` 均无法收尾。超时本身不能证明受理。
+- 收尾后 `outcome=closed_unverified`，保留原动作和意图 ID。重启后仍可读取记录，`acts=[]`。再次执行、探测、核验、对账或收尾都返回 `TASK_ALREADY_TERMINAL`。此操作仅结束本地跟踪，不会取消下游作业。
+- 用 `task.terminal` 判断是否停止调度。响应中成功、失败、未核验收尾分别由 `ok`（完整模式为 `done`）、`fail`（完整模式为 `failed`）、`closed` 表示。只有成功计入目标达成率。
+
 ## 判定准确率
 
 - 紧凑响应 `ok` 等同于任务的 `done`。宿主命令执行成功请另用 `exec_ok`。写入前必须在处理器中复查目标身份、最新授权和观测，条件不符应停止并返回错误码。

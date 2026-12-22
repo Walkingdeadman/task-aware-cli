@@ -196,6 +196,23 @@ class TaskState:
     def write_locked(self) -> bool:
         return self.pending_action is not None or self.accepted_action is not None or self.verify_required
 
+    @property
+    def closed(self) -> bool:
+        return self.accepted_action is not None and self.accepted_action.get("outcome") == "closed_unverified"
+
+    @property
+    def terminal(self) -> bool:
+        """Stopping without verification must never set the success flag (done)."""
+        return self.done or self.failed or self.closed
+
+    @property
+    def can_close(self) -> bool:
+        intent = self.accepted_action
+        return (not self.terminal and not self.verify_required and self.pending_action is None
+                and intent is not None and intent.get("outcome") == "accepted_unverified"
+                and _is_valid_action_id(intent.get("id")) and self.last_effect_delivered is True
+                and self.goal_verified is False)
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "task_id": self.task_id,
@@ -451,7 +468,7 @@ class TaskEngine:
         return [{"id": s.id, "description": s.desc} for s in specs]
 
     def _inspect_specs(self, task: TaskState) -> Tuple[List[ActionSpec], Optional[Tuple[str, str]]]:
-        if task.done or task.failed:
+        if task.terminal:
             return [], None
         if not _is_valid_state_name(task.state):
             return [], ("INVALID_STATE", f"invalid state name {task.state!r}")
@@ -481,8 +498,14 @@ class TaskEngine:
         if intent is None:
             return {}
         if self.compact_output:
-            return {"pending" if pending else "accepted": intent.get("action"), "pin": intent.get("id")}
-        return {"pending_action" if pending else "accepted_action": intent}
+            fields = {"pending" if pending else "accepted": intent.get("action"), "pin": intent.get("id")}
+        else:
+            fields = {"pending_action" if pending else "accepted_action": intent}
+        if task.closed:
+            fields.update(closed=True, outcome=intent["outcome"], closed_reason=intent.get("closed_reason"))
+        elif task.can_close:
+            fields["can_close"] = True
+        return fields
 
     def _view(
         self,
@@ -850,7 +873,7 @@ class TaskEngine:
         seen_sigs = {self._progress_signature(task)}
         retry_id = None
         for step_idx in range(self.max_auto_steps):
-            if task.done or task.failed or task.write_locked:
+            if task.terminal or task.write_locked:
                 stop_reason = "terminal"
                 break
             specs, spec_err = self._inspect_specs(task)
@@ -899,7 +922,7 @@ class TaskEngine:
             if trace_ev is not None:
                 self.store.log_trace(trace_ev)
             executed.append(spec.id)
-            if task.done or task.failed:
+            if task.terminal:
                 stop_reason = "terminal"
                 break
             if not _is_valid_state_name(res.new_state) or _is_contradictory_result(res) or res.outcome_unknown:
@@ -1172,6 +1195,19 @@ class TaskEngine:
         self.store.log_trace(trace_ev)
         return view
 
+    def _reject_request(self, task: TaskState, action: str, code: str = "TASK_ALREADY_TERMINAL",
+                        message: str = "task already terminal") -> Dict[str, Any]:
+        flags = self._persisted_flags(task)
+        extra = self._flags_extra(flags, include_summary=False) if flags is not None else {}
+        extra.update(self._err_extra(code, message))
+        extra.update(self._delivery_flags(task, rejected=True))
+        view = self._view(task, extra=extra)
+        self.store.log_trace({
+            "op": "reject", "task_id": task.task_id, "state": task.state,
+            "action": action, "error_code": code, "bytes": utf8_bytes(view),
+        })
+        return view
+
     def act(
         self,
         task_id: str,
@@ -1182,22 +1218,8 @@ class TaskEngine:
         expected_attempts: Optional[int] = None,
     ) -> Dict[str, Any]:
         task = self.store.load(task_id)
-        # log terminal retries with exact UTF-8 bytes & stable error code.
-        if task.done or task.failed:
-            flags = self._persisted_flags(task)
-            extra = self._flags_extra(flags, include_summary=False) if flags is not None else {}
-            extra.update(self._err_extra("TASK_ALREADY_TERMINAL", "task already terminal"))
-            extra.update(self._delivery_flags(task, rejected=True))
-            view = self._view(task, extra=extra)
-            self.store.log_trace({
-                "op": "reject",
-                "task_id": task_id,
-                "state": task.state,
-                "action": action_id,
-                "error_code": "TASK_ALREADY_TERMINAL",
-                "bytes": utf8_bytes(view),
-            })
-            return view
+        if task.terminal:
+            return self._reject_request(task, action_id)
 
         if expected_state is not None and not _is_valid_state_name(expected_state):
             extra = self._err_extra("INVALID_GUARD", "expected_state must be a non-empty string")
@@ -1392,7 +1414,7 @@ class TaskEngine:
         # and ALWAYS keep explicit request's `ed` and `err` intact in the response!
         auto_steps: List[str] = []
         stop_reason: Optional[str] = None
-        if self.auto_advance and not task.done and not task.failed and not explicit_err and explicit_ed:
+        if self.auto_advance and not task.terminal and not explicit_err and explicit_ed:
             auto_steps, _, stop_reason = self._run_auto_chain(task)
 
         resp_flags = {
@@ -1428,6 +1450,8 @@ class TaskEngine:
 
     def verify(self, task_id: str) -> Dict[str, Any]:
         task = self.store.load(task_id)
+        if task.closed:
+            return self._reject_request(task, "verify")
         if task.last_dry_run:
             view = self._view(task, extra={
                 **self._err_extra("DRY_RUN_NOT_EXECUTED", "last action was a preview"),
@@ -1537,6 +1561,8 @@ class TaskEngine:
     def _resolve_pending(self, task_id: str, intent_id: str, delivered: bool,
                          evidence: str) -> Dict[str, Any]:
         task = self.store.load(task_id)
+        if task.closed:
+            return self._reject_request(task, "reconcile_pending")
         pending = task.pending_action
         if pending is None:
             extra = self._err_extra("NO_PENDING_ACTION", "no pending write to reconcile")
@@ -1621,6 +1647,37 @@ class TaskEngine:
         })
         return view
 
+    def close(self, task_id: str, *, reason: str, evidence: str) -> Dict[str, Any]:
+        """Explicitly stop tracking an accepted write without claiming success or permitting replay."""
+        task = self.store.load(task_id)
+        if task.terminal:
+            return self._reject_request(task, "close")
+        intent = task.accepted_action
+        if intent is None or not task.can_close:
+            return self._reject_request(task, "close", "NO_ACCEPTED_ACTION", "confirmed acceptance required")
+        if not isinstance(reason, str) or not reason.strip():
+            return self._reject_request(task, "close", "INVALID_CLOSE_REASON", "a reason is required")
+        if not isinstance(evidence, str) or not evidence.strip():
+            return self._reject_request(task, "close", "INSUFFICIENT_EVIDENCE", "an evidence reference is required")
+
+        intent.update(outcome="closed_unverified", closed_reason=reason.strip())
+        task.last_error_code = None
+        task.history.append({
+            "step": task.attempts, "from": task.state, "to": task.state,
+            "action": "close", "auto": False, "intent_id": intent["id"],
+            "outcome": intent["outcome"], "closed_reason": intent["closed_reason"],
+            "effect_delivered": True, "goal_verified": False, "summary": evidence.strip(),
+        })
+        if self.history_limit is not None:
+            del task.history[:-self.history_limit]
+        self.store.save(task)
+        view = self._view(task)
+        self.store.log_trace({
+            "op": "close", "task_id": task_id, "state": task.state,
+            "intent_id": intent["id"], "outcome": intent["outcome"], "bytes": utf8_bytes(view),
+        })
+        return view
+
     def resume(self, task_id: str) -> Dict[str, Any]:
         """Resume an interrupted task from its persisted snapshot (no chat history needed)."""
         task = self.store.load(task_id)
@@ -1649,6 +1706,8 @@ class TaskEngine:
         merging into durable `task.facts`.
         """
         task = self.store.load(task_id)
+        if task.closed:
+            return self._reject_request(task, "discover")
         if self.discoverer is None:
             view = self._view(task, extra={"msg": "no discoverer registered"})
             self.store.log_trace({

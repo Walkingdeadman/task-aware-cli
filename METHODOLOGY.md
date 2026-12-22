@@ -75,6 +75,7 @@ Promote（合入下一版）
 - **单执行者边界、合法负例与回归配对**：最小框架假定单执行者（多调用方请在 Store 适配层加 CAS/版本锁与认领）。高频自动化中「安全停止且 `gv=False`」属合法负例，请用 `expected_negatives` + `correctly_blocked` 计算 `verification_accuracy`，不要为了刷 100% 把合法失败伪装成 `gv=True`。基准回归门禁同时检查**精确交叉相乘的 `verify_rate_regression` / `accuracy_regression`**（避免四舍五入吞掉 `5000→4999` 类小幅回退）以及按稳定 fixture ID 配对的 `lost / gained / missing`。
 - **长程任务拆开控制三项开销**。用 `fact_projector(task) -> dict` 控制输出事实，用 `history_limit=N` 控制快照内的最近 N 步，另行管理追加日志的保留周期。N 必须为正整数，默认保留全部步骤。限制历史后 `attempts` 仍为累计值，独立日志继续记事件，但不包含全部快照内容。需要的游标、业务证据和恢复依据应存入事实或外部存储。[可运行对照](examples/snapshot_budget.py)
 - **写入和恢复**。自动和显式写入都先记录 `pending_action`。结果不确定时显式返回 `outcome_unknown=True`。待确认期间可执行只读诊断。只有权威下游证明从未受理才可重新开放写入。确认已受理但尚未达成目标时使用 `resolve_pending(..., delivered=True, evidence=ref)`。启用 `evidence_ttl` 可强制要求写后同一代次的新鲜证据。详见[对账与核验契约](docs/CONTRACTS.md)。
+- **停止跟踪**。下游已受理且无途径核验时，由可信调用方决定是否记录理由和证据后收尾。调度器用 `task.terminal` 停止轮询，评估时单列 `closed_unverified`，不计为成功。
 - **动作前置条件**。异步请求传入 `act(..., expected_state=..., expected_attempts=...)` 拒绝陈旧重投。使用 `ParamSpec` 检查参数来源，并由处理器在动作前复查目标、授权和当前窗口。发现失效应在写入前拒绝并给出错误原因。
 - **参数契约**。安全开关和验证结果使用布尔值。字符串 `"false"` 不能充当布尔值。动作成本只支持 `control`、`vision`、`external`，昂贵的外部操作应设置 `requires_explicit_gate=True`。相同 ID 复用时按原始目标与场景输入校验，旧版缺少输入摘要的快照只能核对目标。
 - **`await-human` 显式人工等待状态**：遇到扫码登录、人工授权/确认或二次验证等必须由人类介入的步骤时，应进入显式 `await-human` 状态（记录等待原因与允许的恢复探测动作），**不得**在自动链里空转重试或误标 `failed` / `done`；人工完成后再通过只读 `discover` / `verify` 确认状态已变化。
