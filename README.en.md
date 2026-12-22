@@ -8,6 +8,12 @@
 
 Start with a single query or a batched summary for one-off, read-only work. Introduce state when a build, download, batch job, deployment or UI interaction needs checkpoints, write recovery, or fresh evidence across calls. For open-ended work, isolate the parts with repeatable steps and testable outcomes.
 
+A hybrid layering keeps costs low without losing reliability—**keep low-level tools stateless and aggregate; make upper-layer tasks stateful only on demand**:
+
+```text
+AI Agent -> Task-Aware CLI (orchestration, recovery, decisions) -> Stateless aggregate CLI (inspect, execute, verify) -> OS / Apps
+```
+
 The engine assumes a single executor. Adapters supply authorization checks, timeouts, target identity, observation freshness and independent verification. Multiple executors need ownership and locking or conditional writes.
 
 ## Copy this into a coding agent
