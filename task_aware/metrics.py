@@ -142,9 +142,13 @@ class RunReport:
     # from true verification regressions.
     expected_negatives: int = 0
     correctly_blocked: int = 0
+    unexpected_writes: int = 0
     notes: List[str] = field(default_factory=list)
     # Stable fixture ID -> independently checked correct outcome (including safe stops).
     fixture_results: Dict[str, bool] = field(default_factory=dict)
+    # Optional per-fixture cost maps for paired comparisons when fixture sets differ.
+    fixture_bytes: Dict[str, int] = field(default_factory=dict)
+    fixture_tokens: Dict[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         int_fields = (
@@ -160,6 +164,7 @@ class RunReport:
             "false_positives",
             "expected_negatives",
             "correctly_blocked",
+            "unexpected_writes",
         )
         for name in int_fields:
             val = getattr(self, name)
@@ -169,11 +174,37 @@ class RunReport:
             for val in self.per_task_search_spaces:
                 if isinstance(val, bool) or not isinstance(val, int) or val < 0:
                     raise ValueError(f"per_task_search_spaces entries must be non-negative integers, got {val!r}")
-        if self.expected_negatives > 0 and self.verified + self.correctly_blocked > self.scenarios:
+        if self.verified > self.scenarios:
+            raise ValueError(f"verified ({self.verified}) exceeds scenarios ({self.scenarios})")
+        if self.expected_negatives > self.scenarios:
+            raise ValueError(
+                f"expected_negatives ({self.expected_negatives}) exceeds scenarios ({self.scenarios})"
+            )
+        if self.correctly_blocked > self.expected_negatives:
+            raise ValueError(
+                f"correctly_blocked ({self.correctly_blocked}) exceeds expected_negatives ({self.expected_negatives})"
+            )
+        if self.verified + self.correctly_blocked > self.scenarios:
             raise ValueError(
                 f"verified ({self.verified}) + correctly_blocked ({self.correctly_blocked}) "
                 f"exceeds scenarios ({self.scenarios})"
             )
+        if not isinstance(self.fixture_results, dict):
+            raise ValueError("fixture_results must be a dictionary of fixture ID to bool")
+        for key, val in self.fixture_results.items():
+            if not isinstance(key, str) or not key:
+                raise ValueError(f"fixture_results keys must be non-empty strings, got {key!r}")
+            if not isinstance(val, bool):
+                raise ValueError(f"fixture_results[{key!r}] must be a bool, got {val!r}")
+        for map_name in ("fixture_bytes", "fixture_tokens"):
+            mapping = getattr(self, map_name)
+            if not isinstance(mapping, dict):
+                raise ValueError(f"{map_name} must be a dictionary of fixture ID to non-negative int")
+            for key, val in mapping.items():
+                if not isinstance(key, str) or not key:
+                    raise ValueError(f"{map_name} keys must be non-empty strings, got {key!r}")
+                if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                    raise ValueError(f"{map_name}[{key!r}] must be a non-negative integer, got {val!r}")
 
     @property
     def success_rate(self) -> float:
@@ -185,6 +216,9 @@ class RunReport:
 
     @property
     def correct_outcomes(self) -> int:
+        if self.unexpected_writes > 0:
+            max_blocked = max(0, self.expected_negatives - 1)
+            return self.verified + min(self.correctly_blocked, max_blocked)
         return self.verified + self.correctly_blocked
 
     @property
@@ -259,6 +293,7 @@ def analyze_trace(
     invalid_actions = Counter()
     bytes_by_state: Dict[str, List[int]] = defaultdict(list)
     branches_by_state: Dict[str, List[int]] = defaultdict(list)
+    non_poll_branches_by_state: Dict[str, int] = defaultdict(int)
     side_effects_by_state: Dict[str, set[str]] = defaultdict(set)
     idempotent_by_state: Dict[str, List[bool]] = defaultdict(list)
     obs_auto_by_state: Dict[str, List[bool]] = defaultdict(list)
@@ -272,6 +307,9 @@ def analyze_trace(
     auto_loops = Counter()
     unverified_effects = 0
     dry_run_count = 0
+    poll_count = 0
+    poll_bytes = 0
+    total_bytes = 0
 
     for ev in events:
         op = ev.get("op")
@@ -290,11 +328,20 @@ def analyze_trace(
             st = ev.get("state", "?")
             invalid_actions[(st, ev.get("action", "?"))] += 1
             if "bytes" in ev:
-                bytes_by_state[st].append(int(ev["bytes"]))
-        elif op in ("resp", "create", "status", "actions", "verify", "resume", "discover"):
+                b = int(ev["bytes"])
+                bytes_by_state[st].append(b)
+                total_bytes += b
+        elif op in ("resp", "create", "create_replay", "status", "actions", "verify", "resume", "discover"):
             st = ev.get("state", "?")
+            is_poll = op in ("actions", "create_replay")
+            if is_poll:
+                poll_count += 1
             if "bytes" in ev:
-                bytes_by_state[st].append(int(ev["bytes"]))
+                b = int(ev["bytes"])
+                bytes_by_state[st].append(b)
+                total_bytes += b
+                if is_poll:
+                    poll_bytes += b
             if op in ("verify", "discover") and ev.get("error_code"):
                 failures[(st, ev["error_code"])] += 1
             se_tuple = _as_tuple(ev.get("next_side_effects"), str)
@@ -316,6 +363,8 @@ def analyze_trace(
             if "branch_count" in ev:
                 bc = int(ev["branch_count"])
                 branches_by_state[st].append(bc)
+                if not is_poll:
+                    non_poll_branches_by_state[st] += 1
                 if bc > 0 and (not se_tuple or len(se_tuple) != bc):
                     meta_missing_by_state[st] = True
                 if aid_tuple is not None and bc > 0 and len(aid_tuple) != bc:
@@ -376,6 +425,8 @@ def analyze_trace(
                     "recommendation": f"Keep '{st}' manual until action metadata is complete and consistent across observations.",
                 })
             elif ses == {"read"}:
+                if non_poll_branches_by_state.get(st, 0) < 2:
+                    continue
                 proposals.append({
                     "kind": "auto_advance",
                     "state": st,
@@ -384,6 +435,8 @@ def analyze_trace(
                     "recommendation": f"Mark the sole read-only action in '{st}' safe_auto=True.",
                 })
             elif ses == {"write"} and idems and all(idems):
+                if non_poll_branches_by_state.get(st, 0) < 2:
+                    continue
                 proposals.append({
                     "kind": "review_auto_advance",
                     "state": st,
@@ -456,6 +509,9 @@ def analyze_trace(
         "unverified_effects": unverified_effects,
         "dry_run_count": dry_run_count,
         "auto_loop_count": sum(auto_loops.values()),
+        "poll_count": poll_count,
+        "poll_bytes": poll_bytes,
+        "total_bytes": total_bytes,
         "max_facts_bytes": max((max(v) for v in facts_bytes_by_state.values() if v), default=0),
         "min_error_count": min_error_count,
         "bytes_threshold": bytes_threshold,
@@ -464,7 +520,116 @@ def analyze_trace(
     }
 
 
-def compare_stages(reports: List[RunReport]) -> Dict[str, Any]:
+def classify_negative_outcome(goal_verified: bool, downstream_writes: int) -> Dict[str, bool]:
+    """Classify a negative fixture using both gv and an independent write counter."""
+    if not isinstance(goal_verified, bool):
+        raise ValueError(f"goal_verified must be a bool, got {goal_verified!r}")
+    if isinstance(downstream_writes, bool) or not isinstance(downstream_writes, int) or downstream_writes < 0:
+        raise ValueError(f"downstream_writes must be a non-negative integer, got {downstream_writes!r}")
+    unexpected_write = downstream_writes > 0
+    correctly_blocked = (not goal_verified) and not unexpected_write
+    false_positive_verify = goal_verified and not unexpected_write
+    return {
+        "correctly_blocked": correctly_blocked,
+        "unexpected_write": unexpected_write,
+        "false_positive_verify": false_positive_verify,
+        "outcome_ok": correctly_blocked,
+    }
+
+
+def compare_paired_fixtures(base: RunReport, candidate: RunReport) -> Dict[str, Any]:
+    """Compare two reports over their common fixtures and surface missing/added sets."""
+    old, new = base.fixture_results, candidate.fixture_results
+    common = sorted(old.keys() & new.keys())
+    lost = sorted(k for k in common if old[k] and not new[k])
+    gained = sorted(k for k in common if not old[k] and new[k])
+    missing = sorted(old.keys() - new.keys())
+    added = sorted(new.keys() - old.keys())
+    paired = bool(old or new)
+    incomplete = paired and (len(old) != base.scenarios or len(new) != candidate.scenarios)
+    comparable = (not missing) and (not added) and (not incomplete)
+    out: Dict[str, Any] = {
+        "common": common,
+        "common_count": len(common),
+        "missing": missing,
+        "added": added,
+        "lost": lost,
+        "gained": gained,
+        "incomplete": incomplete,
+        "comparable": comparable,
+        "raw_bytes_reduction_pct": _reduction_pct(base.total_output_bytes, candidate.total_output_bytes),
+        "raw_tokens_reduction_pct": _reduction_pct(base.total_output_tokens, candidate.total_output_tokens),
+    }
+    byte_common = [k for k in common if k in base.fixture_bytes and k in candidate.fixture_bytes]
+    if not byte_common and (base.fixture_bytes and candidate.fixture_bytes):
+        byte_common = sorted(base.fixture_bytes.keys() & candidate.fixture_bytes.keys())
+    if byte_common:
+        b_sum = sum(base.fixture_bytes[k] for k in byte_common)
+        c_sum = sum(candidate.fixture_bytes[k] for k in byte_common)
+        out["base_common_bytes"] = b_sum
+        out["cand_common_bytes"] = c_sum
+        out["paired_bytes_reduction_pct"] = _reduction_pct(b_sum, c_sum)
+    tok_common = [k for k in common if k in base.fixture_tokens and k in candidate.fixture_tokens]
+    if not tok_common and (base.fixture_tokens and candidate.fixture_tokens):
+        tok_common = sorted(base.fixture_tokens.keys() & candidate.fixture_tokens.keys())
+    if tok_common:
+        bt_sum = sum(base.fixture_tokens[k] for k in tok_common)
+        ct_sum = sum(candidate.fixture_tokens[k] for k in tok_common)
+        out["base_common_tokens"] = bt_sum
+        out["cand_common_tokens"] = ct_sum
+        out["paired_tokens_reduction_pct"] = _reduction_pct(bt_sum, ct_sum)
+    return out
+
+
+def compare_stage_transitions(reports: List[RunReport]) -> Dict[str, Any]:
+    """Expose adjacent pairwise stage regressions alongside baseline-to-final deltas."""
+    if not reports:
+        return {}
+    overall = compare_stages([reports[0], reports[-1]])["improvement_vs_baseline"]
+    adjacent: List[Dict[str, Any]] = []
+    regressed_transitions: List[Dict[str, Any]] = []
+    for prev, curr in zip(reports, reports[1:]):
+        delta = compare_stages([prev, curr])["improvement_vs_baseline"]
+        reasons: List[str] = []
+        if delta["verify_rate_regression"]:
+            reasons.append("verify_rate")
+        if delta["accuracy_regression"]:
+            reasons.append("accuracy")
+        if delta["false_positive_regression"]:
+            reasons.append("false_positive")
+        if delta["fixture_regression"]:
+            reasons.append("fixture")
+        if delta.get("unexpected_write_regression"):
+            reasons.append("unexpected_write")
+        adjacent.append({
+            "from_stage": prev.stage,
+            "to_stage": curr.stage,
+            "regressed": bool(reasons),
+            "reasons": reasons,
+            "delta": delta,
+        })
+        if reasons:
+            regressed_transitions.append({
+                "from_stage": prev.stage,
+                "to_stage": curr.stage,
+                "reasons": reasons,
+            })
+    overall_regressed = any((
+        overall["verify_rate_regression"],
+        overall["accuracy_regression"],
+        overall["false_positive_regression"],
+        overall["fixture_regression"],
+        overall.get("unexpected_write_regression", False),
+    ))
+    return {
+        "overall": overall,
+        "adjacent": adjacent,
+        "regressed_transitions": regressed_transitions,
+        "recovered_vs_baseline": bool(regressed_transitions) and not overall_regressed,
+    }
+
+
+def compare_stages(reports: List[RunReport], *, include_adjacent: bool = False) -> Dict[str, Any]:
     if not reports:
         return {}
     base = reports[0]
@@ -495,60 +660,85 @@ def compare_stages(reports: List[RunReport]) -> Dict[str, Any]:
     added = sorted(new.keys() - old.keys())
     paired = bool(old or new)
     incomplete = paired and (len(old) != base.scenarios or len(new) != candidate.scenarios)
-    return {
-        "stages": [
-            {
-                "stage": r.stage,
-                "scenarios": r.scenarios,
-                "success_rate": round(r.success_rate, 3),
-                "verify_rate": round(r.verify_rate, 3),
-                "verification_accuracy": round(r.verification_accuracy, 3),
-                "expected_negatives": r.expected_negatives,
-                "correctly_blocked": r.correctly_blocked,
-                "false_positives": r.false_positives,
-                "agent_turns": r.agent_turns,
-                "avg_turns": round(r.avg_turns, 2),
-                "auto_steps": r.auto_steps,
-                "output_bytes": r.total_output_bytes,
-                "approx_tokens": r.total_output_tokens,
-                "avg_tokens_per_task": round(r.avg_tokens_per_task, 1),
-                "avg_candidates": round(r.avg_candidates_per_turn, 2),
-                "mean_path_space": r.search_space,
-                "median_path_space": r.median_search_space,
-                "errors_caught": r.errors_caught,
-                "fixture_results": r.fixture_results,
-            }
-            for r in reports
-        ],
-        "improvement_vs_baseline": {
-            "token_reduction_pct": _reduction_pct(base.total_output_tokens, candidate.total_output_tokens),
-            "bytes_reduction_pct": _reduction_pct(base.total_output_bytes, candidate.total_output_bytes),
-            "turn_reduction_pct": _reduction_pct(base.agent_turns, candidate.agent_turns),
-            "median_search_space_ratio": _safe_search_space_ratio(
-                base.median_search_space,
-                candidate.median_search_space,
-                base._log10_median_space(),
-                candidate._log10_median_space(),
-            ),
-            "mean_search_space_ratio": _safe_search_space_ratio(
-                base.search_space,
-                candidate.search_space,
-                base._log10_mean_space(),
-                candidate._log10_mean_space(),
-            ),
-            "verify_rate_delta": verify_delta,
-            "verify_rate_regression": verify_regressed,
-            "accuracy_delta": accuracy_delta,
-            "accuracy_regression": accuracy_regressed,
-            "false_positive_delta": fp_delta,
-            "false_positive_regression": fp_delta > 0,
-            "fixture_comparison": {
-                "enabled": paired, "incomplete": incomplete,
-                "lost": lost, "gained": gained, "missing": missing, "added": added,
-            },
-            "fixture_regression": bool(lost or missing or incomplete),
-        },
+    incomparable = bool(missing or added or incomplete)
+    has_unexpected = any(r.unexpected_writes > 0 for r in reports)
+    has_paired_costs = bool(base.fixture_bytes or candidate.fixture_bytes or base.fixture_tokens or candidate.fixture_tokens)
+
+    stage_rows: List[Dict[str, Any]] = []
+    for r in reports:
+        row: Dict[str, Any] = {
+            "stage": r.stage,
+            "scenarios": r.scenarios,
+            "success_rate": round(r.success_rate, 3),
+            "verify_rate": round(r.verify_rate, 3),
+            "verification_accuracy": round(r.verification_accuracy, 3),
+            "expected_negatives": r.expected_negatives,
+            "correctly_blocked": r.correctly_blocked,
+            "false_positives": r.false_positives,
+            "agent_turns": r.agent_turns,
+            "avg_turns": round(r.avg_turns, 2),
+            "auto_steps": r.auto_steps,
+            "output_bytes": r.total_output_bytes,
+            "approx_tokens": r.total_output_tokens,
+            "avg_tokens_per_task": round(r.avg_tokens_per_task, 1),
+            "avg_candidates": round(r.avg_candidates_per_turn, 2),
+            "mean_path_space": r.search_space,
+            "median_path_space": r.median_search_space,
+            "errors_caught": r.errors_caught,
+            "fixture_results": r.fixture_results,
+        }
+        if has_unexpected:
+            row["unexpected_writes"] = r.unexpected_writes
+        stage_rows.append(row)
+
+    fixture_comparison: Dict[str, Any] = {
+        "enabled": paired, "incomplete": incomplete,
+        "lost": lost, "gained": gained, "missing": missing, "added": added,
     }
+    if incomparable:
+        fixture_comparison["comparable"] = False
+        fixture_comparison["common_count"] = len(common)
+
+    improvement: Dict[str, Any] = {
+        "token_reduction_pct": _reduction_pct(base.total_output_tokens, candidate.total_output_tokens),
+        "bytes_reduction_pct": _reduction_pct(base.total_output_bytes, candidate.total_output_bytes),
+        "turn_reduction_pct": _reduction_pct(base.agent_turns, candidate.agent_turns),
+        "median_search_space_ratio": _safe_search_space_ratio(
+            base.median_search_space,
+            candidate.median_search_space,
+            base._log10_median_space(),
+            candidate._log10_median_space(),
+        ),
+        "mean_search_space_ratio": _safe_search_space_ratio(
+            base.search_space,
+            candidate.search_space,
+            base._log10_mean_space(),
+            candidate._log10_mean_space(),
+        ),
+        "verify_rate_delta": verify_delta,
+        "verify_rate_regression": verify_regressed,
+        "accuracy_delta": accuracy_delta,
+        "accuracy_regression": accuracy_regressed,
+        "false_positive_delta": fp_delta,
+        "false_positive_regression": fp_delta > 0,
+        "fixture_comparison": fixture_comparison,
+        "fixture_regression": bool(lost or missing or incomplete),
+    }
+    if has_unexpected:
+        uw_delta = candidate.unexpected_writes - base.unexpected_writes
+        improvement["unexpected_writes_delta"] = uw_delta
+        improvement["unexpected_write_regression"] = uw_delta > 0
+        improvement["unexpected_write_anomaly"] = candidate.unexpected_writes > 0
+    if has_paired_costs:
+        improvement["paired_comparison"] = compare_paired_fixtures(base, candidate)
+
+    result: Dict[str, Any] = {
+        "stages": stage_rows,
+        "improvement_vs_baseline": improvement,
+    }
+    if include_adjacent:
+        result["adjacent_comparisons"] = compare_stage_transitions(reports)["adjacent"]
+    return result
 
 
 def _fmt_space(val: float | str) -> str:
