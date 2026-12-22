@@ -5,6 +5,11 @@
   {"id":"wrong_artifact","steps":[
     {"input":{"phase":"complete","requested":"a","artifact":"b"},"expect":{"gv":false,"reason":"missing_or_wrong_artifact"}}
   ]},
+  {"id":"missing_identity","steps":[
+    {"input":{"phase":"complete"},"expect":{"gv":false}},
+    {"input":{"phase":"complete","artifact":null,"requested":null},"expect":{"gv":false}},
+    {"input":{"phase":"complete","artifact":" ","requested":" "},"expect":{"gv":false}}
+  ]},
   {"id":"still_running","steps":[
     {"input":{"phase":"queued","requested":"a","artifact":"a"},"expect":{"gv":false}}
   ]}

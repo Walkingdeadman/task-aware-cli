@@ -18,7 +18,8 @@ class EvaluationTests(unittest.TestCase):
                                 "--", sys.executable, "-B", "-m", "examples.minimal." + module],
                                timeout=30, check=True, capture_output=True)
             results = json.loads(p.stdout)
-            self.assertEqual((results["passed"], results["total"]), (3, 3))
+            expected = 4 if suite == "read" else 3
+            self.assertEqual((results["passed"], results["total"]), (expected, expected))
             if suite == "recovery":
                 steps = results["cases"]["lost_ack"]["steps"]
                 self.assertEqual([s["exit"] for s in steps], [7, 0, 0, 0])

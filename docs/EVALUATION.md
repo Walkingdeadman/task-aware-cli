@@ -10,7 +10,7 @@ python3 -m task_aware.evaluate examples/minimal/read.json -- node examples/minim
 python3 -m task_aware.evaluate examples/minimal/recovery.json -- python3 -m examples.minimal.export_job
 ```
 
-前两条共用 [read.json](../examples/minimal/read.json)，验证正常、产物不匹配、任务仍在排队。第三条使用 [recovery.json](../examples/minimal/recovery.json)，覆盖正常写入与重复请求、错误目标、已写入但未返回结果。最后一例中子进程在模拟下游受理后以 7 退出。后续进程恢复快照、拒绝重放、独立核对产物。验收器读取接收记录，重复提交会多出一行，导致用例失败。
+前两条共用 [read.json](../examples/minimal/read.json)，验证正常、产物不匹配、缺少标识和任务仍在排队。第三条使用 [recovery.json](../examples/minimal/recovery.json)，覆盖正常写入与重复请求、错误目标、已写入但未返回结果。最后一例中子进程在模拟下游受理后以 7 退出。后续进程恢复快照、拒绝重放、独立核对产物。验收器读取接收记录，重复提交会多出一行，导致用例失败。
 
 ## 接自己的工具
 

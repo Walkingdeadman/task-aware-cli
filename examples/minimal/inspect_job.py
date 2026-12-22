@@ -4,7 +4,9 @@ import sys
 
 
 def inspect_job(job):
-    valid = job.get("phase") == "complete" and job.get("artifact") == job["requested"]
+    target = job.get("requested")
+    valid = (isinstance(target, str) and bool(target.strip()) and
+             job.get("phase") == "complete" and job.get("artifact") == target)
     return {"gv": valid, "reason": "verified" if valid else "missing_or_wrong_artifact"}
 
 
