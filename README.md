@@ -111,7 +111,7 @@ task-aware-cli/
 ## 延伸阅读
 
 - [METHODOLOGY.md](METHODOLOGY.md) — 方法论、GUI/副作用硬边界与度量口径
-- [docs/EDGE_AGENTS.md](docs/EDGE_AGENTS.md) — 端侧小模型分层职责、三层按需感知、长程门禁与真实模型对照实验协议
+- [docs/EDGE_AGENTS.md](docs/EDGE_AGENTS.md) — 端侧小模型分层职责、三层按需感知、双层状态机跨版本适配、长程门禁与真实模型对照实验协议
 - [prompts/iterate-task-cli.md](prompts/iterate-task-cli.md) — 可直接复制给 AI Agent 的迭代 SOP 提示词
 
 ## License
