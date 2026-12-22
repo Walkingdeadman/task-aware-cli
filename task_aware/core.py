@@ -59,7 +59,7 @@ class ActionSpec:
     idempotent: bool = False
     # Optional read-only preview hook invoked on dry_run=True instead of handler.
     preview: Optional[Callable[["TaskState", Dict[str, Any]], "TransitionResult"]] = None
-    # Issue #13: separate cost/gate class from side_effect so read-only vision/expensive
+    # separate cost/gate class from side_effect so read-only vision/expensive
     # actions are never auto-recommended for auto_advance.
     cost_class: str = "control"  # "control" | "vision" | "external"
     requires_explicit_gate: bool = False
@@ -185,19 +185,35 @@ class TaskStore:
     def _task_path(self, task_id: str) -> Path:
         if not task_id or not isinstance(task_id, str):
             raise ValueError(f"invalid task_id: {task_id!r}")
-        # Issue #16 fix: collision-free, case-insensitive-safe mapping (works on Windows/macOS/Linux
+        # collision-free, case-insensitive-safe mapping (works on Windows/macOS/Linux
         # for punctuation, casing, CJK, and reserved names like CON/NUL).
         digest = hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:20]
         return self.root / f"t-{digest}.json"
 
+    def _legacy_path(self, task_id: str) -> Optional[Path]:
+        safe = "".join(c for c in task_id if c.isalnum() or c in "-_")
+        if not safe:
+            return None
+        return self.root / f"{safe}.json"
+
+    def _resolve_existing_path(self, task_id: str) -> Optional[Path]:
+        hashed = self._task_path(task_id)
+        if hashed.exists():
+            data = json.loads(hashed.read_text(encoding="utf-8"))
+            if data.get("task_id") != task_id:
+                raise ValueError(f"task_id collision: requested {task_id!r}, stored {data.get('task_id')!r}")
+            return hashed
+        legacy = self._legacy_path(task_id)
+        if legacy is not None and legacy.exists():
+            data = json.loads(legacy.read_text(encoding="utf-8"))
+            if data.get("task_id") == task_id:
+                return legacy
+            # Legacy filename belongs to a different ID; leave it untouched.
+            return None
+        return None
+
     def exists(self, task_id: str) -> bool:
-        p = self._task_path(task_id)
-        if not p.exists():
-            return False
-        data = json.loads(p.read_text(encoding="utf-8"))
-        if data.get("task_id") != task_id:
-            raise ValueError(f"task_id collision: requested {task_id!r}, stored {data.get('task_id')!r}")
-        return True
+        return self._resolve_existing_path(task_id) is not None
 
     def save(self, task: TaskState) -> None:
         task.updated_at = utc_ts()
@@ -215,10 +231,19 @@ class TaskStore:
             except OSError:
                 pass
             raise
+        # Clean up exact-matching legacy snapshot after atomic commit to the hashed path.
+        legacy = self._legacy_path(task.task_id)
+        if legacy is not None and legacy != target and legacy.exists():
+            try:
+                data = json.loads(legacy.read_text(encoding="utf-8"))
+                if data.get("task_id") == task.task_id:
+                    legacy.unlink()
+            except (OSError, json.JSONDecodeError):
+                pass
 
     def load(self, task_id: str) -> TaskState:
-        p = self._task_path(task_id)
-        if not p.exists():
+        p = self._resolve_existing_path(task_id)
+        if p is None:
             raise FileNotFoundError(f"task not found: {task_id}")
         data = json.loads(p.read_text(encoding="utf-8"))
         if data.get("task_id") != task_id:
@@ -262,7 +287,7 @@ class TaskEngine:
         compact_output: bool = True,
         id_only_actions: bool = True,
         max_auto_steps: int = 8,
-        # Issue #12: optional view-layer projector so durable disk facts never bloat responses.
+        # optional view-layer projector so durable disk facts never bloat responses.
         fact_projector: Optional[Callable[[TaskState], Dict[str, Any]]] = None,
     ):
         self.store = store
@@ -289,7 +314,7 @@ class TaskEngine:
             return []
         specs = self.actions_for_state(task)
         if task.reverify_failed:
-            # Issue #10: re-verification failure invalidates `ok` without re-opening writes!
+            # re-verification failure invalidates `ok` without re-opening writes!
             return [s for s in specs if s.side_effect == "read"]
         return specs
 
@@ -423,7 +448,7 @@ class TaskEngine:
         task_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         tid = task_id or f"T-{uuid.uuid4().hex[:8]}"
-        # Issue #5 fix: never overwrite or re-open an existing task on duplicate create().
+        # never overwrite or re-open an existing task on duplicate create().
         if task_id is not None and self._exists(tid):
             existing = self.store.load(tid)
             flags = self._persisted_flags(existing)
@@ -520,6 +545,9 @@ class TaskEngine:
             self._apply_transition(task, spec, res, auto=True)
             self.store.save(task)
             executed.append(spec.id)
+            if task.done or task.failed:
+                stop_reason = "terminal"
+                break
             if res.error_code or res.failed:
                 stop_reason = "error"
                 break
@@ -585,6 +613,7 @@ class TaskEngine:
             "effect_delivered": bool(res.effect_delivered),
             "goal_verified": goal_verified,
             "failed": bool(res.failed),
+            "progressed": res.progress_key is not None,
             "error_code": res.error_code,
             "summary": res.summary,
         })
@@ -600,6 +629,7 @@ class TaskEngine:
             "effect_delivered": bool(res.effect_delivered),
             "goal_verified": goal_verified,
             "failed": bool(res.failed),
+            "progressed": res.progress_key is not None,
             "error_code": res.error_code,
         })
 
@@ -635,7 +665,7 @@ class TaskEngine:
 
     def act(self, task_id: str, action_id: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         task = self.store.load(task_id)
-        # Issue #9 fix: log terminal retries with exact UTF-8 bytes & stable error code.
+        # log terminal retries with exact UTF-8 bytes & stable error code.
         if task.done or task.failed:
             flags = self._persisted_flags(task)
             extra = self._flags_extra(flags, include_summary=False) if flags is not None else {}
@@ -651,7 +681,7 @@ class TaskEngine:
             })
             return view
 
-        # Issue #3 fix: refuse to replay an action while a prior write outcome is unknown.
+        # refuse to replay an action while a prior write outcome is unknown.
         if task.pending_action is not None:
             view = self._view(task, extra=self._err_extra(
                 "PENDING_OUTCOME_UNKNOWN",
@@ -667,19 +697,24 @@ class TaskEngine:
             })
             return view
 
-        specs = self.actions_for_state(task)
+        specs = self._available_specs(task)
         spec = next((s for s in specs if s.id == action_id), None)
         if spec is None:
-            view = self._view(task, extra=self._err_extra(
-                "INVALID_ACTION_FOR_STATE",
-                f"invalid '{action_id}' in '{task.state}'",
-            ))
+            err_code = "REVERIFY_WRITE_BLOCKED" if task.reverify_failed else "INVALID_ACTION_FOR_STATE"
+            extra = self._err_extra(err_code, f"invalid '{action_id}' in '{task.state}'")
+            if self.compact_output:
+                extra["ed"] = False
+                extra["gv"] = bool(task.goal_verified)
+            else:
+                extra["effect_delivered"] = False
+                extra["goal_verified"] = bool(task.goal_verified)
+            view = self._view(task, extra=extra)
             self.store.log_trace({
                 "op": "reject",
                 "task_id": task_id,
                 "state": task.state,
                 "action": action_id,
-                "error_code": "INVALID_ACTION_FOR_STATE",
+                "error_code": err_code,
                 "bytes": utf8_bytes(view),
             })
             return view
@@ -687,7 +722,7 @@ class TaskEngine:
         call_params = dict(params or {})
         requested_dry = call_params.get("dry_run") is True
 
-        # Issue #6 fix: NEVER call a write/destructive execution handler on dry_run!
+        # NEVER call a write/destructive execution handler on dry_run!
         if requested_dry:
             if spec.preview is not None:
                 snapshot = copy.deepcopy(task)
@@ -742,7 +777,7 @@ class TaskEngine:
             })
             return view
 
-        # Issue #3 fix: write-ahead pending marker BEFORE calling write/destructive handler.
+        # write-ahead pending marker BEFORE calling write/destructive handler.
         if spec.side_effect in ("write", "destructive"):
             task.pending_action = {
                 "id": uuid.uuid4().hex[:8],
@@ -785,7 +820,7 @@ class TaskEngine:
         self._apply_transition(task, spec, res, auto=False)
         self.store.save(task)
 
-        # Issue #7 fix: stop auto-advance if explicit request errored or failed;
+        # stop auto-advance if explicit request errored or failed;
         # and ALWAYS keep explicit request's `ed` and `err` intact in the response!
         auto_steps: List[str] = []
         stop_reason: Optional[str] = None
@@ -830,7 +865,7 @@ class TaskEngine:
             ok, msg, facts = raw_res
         if facts:
             task.facts.update(facts)
-        # Issue #15: extract UPPER_SNAKE error code prefix (e.g. "ROOT_MISMATCH: ...") if verifier omitted one.
+        # extract UPPER_SNAKE error code prefix (e.g. "ROOT_MISMATCH: ...") if verifier omitted one.
         if not ok and not err_code and isinstance(msg, str):
             m = re.match(r"^([A-Z][A-Z0-9_]{2,})\s*:", msg.strip())
             if m:

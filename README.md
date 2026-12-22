@@ -8,9 +8,9 @@
 
 ---
 
-## 核心设计（直接采用紧凑契约）
+## 核心设计
 
-为什么不写“冗长 JSON 初版”？实测里初版冗长 JSON 虽然减少了轮数，但每步重复输出长字段与描述，反而会导致上下文字节数膨胀 **+19%～+54%**。因此本框架**直接默认启用紧凑契约**，同时守住三条关键不变量：
+本框架默认采用**紧凑状态契约**（短键名 + 短动作 ID），只把当前决策所需的状态返回给模型，同时守住三条关键不变量：
 
 1. **始终保留 `ed` 与 `gv`**：即使在 `compact_output=True` 下仍返回 `ed`（`effect_delivered`）和 `gv`（`goal_verified`），错误键名统一为 `err`（非紧凑模式统一为 `error_code`）。
 2. **`dry-run` 禁置验证通过**：`TransitionResult(dry_run=True)` 强制 `goal_verified=False`，任务不会被误标完成。
@@ -60,7 +60,7 @@ python3 -m examples.deploy_guard.task_cli resume <TASK_ID>
 python3 -m examples.deploy_guard.task_cli learn --min-errors 2 --bytes-threshold 260
 ```
 
-运行全部单元测试与回归门禁（22 项）：
+运行全部单元测试与回归门禁（25 项）：
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -81,7 +81,7 @@ task-aware-cli/
 │   ├── task_cli.py         # 紧凑契约 Task-Aware CLI
 │   └── benchmark.py        # 一键前后对比脚本
 ├── tests/
-│   └── test_example.py     # 22 项单测与回归门禁
+│   └── test_example.py     # 25 项单测与回归门禁
 ├── docs/
 │   └── EDGE_AGENTS.md      # 端侧小模型分层、三层按需感知与真实对照实验协议
 ├── prompts/
@@ -98,10 +98,6 @@ task-aware-cli/
 - [METHODOLOGY.md](METHODOLOGY.md) — 方法论、GUI/副作用硬边界与度量口径
 - [docs/EDGE_AGENTS.md](docs/EDGE_AGENTS.md) — 端侧小模型分层职责、三层按需感知、长程门禁与真实模型对照实验协议
 - [prompts/iterate-task-cli.md](prompts/iterate-task-cli.md) — 可直接复制给 AI Agent 的迭代 SOP 提示词
-
-## 致谢
-
-感谢来自真实 GUI 自动化测试的反馈与验证，帮助我们修复了紧凑模式丢失 `ed`/`gv`、UTF-8 字节口径不一致、`safe_auto` 副作用分级及 `search_space` 固定深度口径等问题。
 
 ## License
 

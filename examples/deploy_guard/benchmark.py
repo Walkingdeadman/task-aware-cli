@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Reproducible before/after benchmark: Stateless CLI vs Compact Task-Aware CLI.
 
-Directly skips the bloated verbose-JSON intermediate stage (v1), preserves `ed`/`gv`
-in compact output, keeps destructive actions (`stop_stale`, `rollback`) manual, and
-measures actual UTF-8 bytes and actual per-path search space product.
+Uses the compact state contract preserving `ed`/`gv`, keeps destructive actions
+(`stop_stale`, `rollback`) manual, and measures actual UTF-8 bytes and per-path
+search space product.
 """
 
 from __future__ import annotations

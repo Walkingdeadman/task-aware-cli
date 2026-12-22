@@ -8,9 +8,9 @@ A minimal, zero-dependency (Python stdlib only) reference framework, runnable ex
 
 ---
 
-## Design Principles (Compact Contract Directly)
+## Design Principles
 
-A common mistake is building a verbose JSON intermediate version first — in practice it cuts turns while **inflating** bytes by +19% to +54%. This framework defaults directly to the **compact contract** with three hard invariants:
+The framework uses a **compact state contract** (short keys and short action IDs) so agents only receive the state needed for the next decision, while enforcing three core invariants:
 
 1. **Always preserve `ed` & `gv`**: even in `compact_output=True`, `ed` (`effect_delivered`) and `gv` (`goal_verified`) are returned, and error keys are unified (`err` in compact mode, `error_code` otherwise).
 2. **`dry-run` never fake-verifies or mutates state**: both `TransitionResult(dry_run=True)` and `TaskEngine.act(..., params={"dry_run": True})` force `ed=False, gv=False, failed=False` without advancing `task.state`, `facts`, or `attempts`.
@@ -43,7 +43,7 @@ python3 examples/deploy_guard/benchmark.py
 ## Quick Start
 
 ```bash
-# Run all 22 unit tests & regression gates
+# Run all 25 unit tests & regression gates
 python3 -m unittest discover -s tests -v
 
 # Try the CLI interactively

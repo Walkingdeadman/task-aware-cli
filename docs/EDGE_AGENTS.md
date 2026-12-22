@@ -47,7 +47,7 @@
 
 ## 四、长程任务两道关键门禁（与当前实现对照）
 
-以下两道门禁已在 `task_aware/core.py` 中落地基础原语（截至提交 `f15fc3f`）：
+以下两道门禁已在 `task_aware/core.py` 中落地基础原语：
 
 1. **防止重复副作用（Write-ahead Intent）**
    - 对 `write` / `destructive` 动作，引擎在调用 `handler` **之前**先持久化 `pending_action`（`outcome="in_flight_unknown"`）。

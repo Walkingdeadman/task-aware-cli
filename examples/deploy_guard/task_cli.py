@@ -1,4 +1,4 @@
-"""Task-Aware CLI for deploy_guard — compact contract directly (no bloated v1).
+"""Task-Aware CLI for deploy_guard using the compact state contract.
 
 Design highlights:
 - Always preserves `ed` (effect_delivered) and `gv` (goal_verified) even in compact mode.

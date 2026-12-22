@@ -47,7 +47,7 @@ class DeployGuardTests(unittest.TestCase):
         self.assertFalse(res.goal_verified)
         self.assertFalse(res.failed)
 
-        # 2) Write action WITHOUT preview callback MUST NOT invoke handler on dry_run (Issue #6)
+        # 2) Write action WITHOUT preview callback MUST NOT invoke handler on dry_run
         calls = []
         with tempfile.TemporaryDirectory() as tmp:
             store = TaskStore(tmp)
@@ -90,7 +90,7 @@ class DeployGuardTests(unittest.TestCase):
             self.assertEqual(len(d_calls), 0)
             self.assertEqual(out["err"], "DRY_RUN_UNSUPPORTED")
 
-        # 4) Auto dry_run callback mutating task.facts must NOT leak into persisted task (Issue #6)
+        # 4) Auto dry_run callback mutating task.facts must NOT leak into persisted task
         with tempfile.TemporaryDirectory() as tmp:
             store = TaskStore(tmp)
             def leaky_preview(t, p):
@@ -280,7 +280,7 @@ class DeployGuardTests(unittest.TestCase):
         self.assertEqual(imp["false_positive_delta"], 1)
 
     def test_compare_stages_exact_precision_no_rounding_loss(self):
-        # Issue #4: 5000 -> 4999 (100% -> 99.98%) must flag regression!
+        # 5000 -> 4999 (100% -> 99.98%) must flag regression!
         base = RunReport("base", 5000, 5000, 5000, 5000, 5000, 0, 100, 30, 1)
         cand = RunReport("cand", 5000, 4999, 4999, 5000, 5000, 0, 100, 30, 1)
         imp = compare_stages([base, cand])["improvement_vs_baseline"]
@@ -291,7 +291,7 @@ class DeployGuardTests(unittest.TestCase):
         self.assertFalse(compare_stages([empty, cand])["improvement_vs_baseline"]["verify_rate_regression"])
 
     def test_write_then_probe_crash_does_not_reexpose_write(self):
-        # Issue #3: commit explicit write before running follow-up auto probe
+        # commit explicit write before running follow-up auto probe
         writes = []
         def actions(t):
             if t.state == "ready":
@@ -314,7 +314,7 @@ class DeployGuardTests(unittest.TestCase):
             self.assertNotIn("apply", resumed["acts"])
 
     def test_verify_persists_gv_and_duplicate_create_replays(self):
-        # Issue #5: cold-start status/resume agree with verify(), duplicate create does not reset
+        # cold-start status/resume agree with verify(), duplicate create does not reset
         calls = []
         def actions(t):
             return [ActionSpec("w", "", lambda s, p: (calls.append(1), TransitionResult("pending", effect_delivered=True, goal_verified=False))[1])] if t.state == "ready" else []
@@ -336,7 +336,7 @@ class DeployGuardTests(unittest.TestCase):
             self.assertEqual(len(calls), 1)
 
     def test_explicit_rejected_ed_false_not_overwritten_by_auto_probe(self):
-        # Issue #7: explicit ed=False and err preserved even if auto read probe would follow
+        # explicit ed=False and err preserved even if auto read probe would follow
         def actions(t):
             if t.state == "ready":
                 return [ActionSpec("req", "write", lambda s, p: TransitionResult("probe", effect_delivered=False, goal_verified=False, error_code="REJECTED"), side_effect="write")]
@@ -365,7 +365,7 @@ class DeployGuardTests(unittest.TestCase):
             self.assertFalse(out["ed"])
 
     def test_discover_replace_obs_prevents_stale_window_fields(self):
-        # Issue #8: replace_obs=True clears previous frame fields on window switch
+        # replace_obs=True clears previous frame fields on window switch
         frames = [
             {"surface": "A", "frame": 10, "enabled": True, "price": 2},
             {"surface": "B", "frame": 11, "quality": "occluded"},
@@ -387,7 +387,7 @@ class DeployGuardTests(unittest.TestCase):
             self.assertNotIn("price", d2["obs"])
 
     def test_terminal_act_retries_logged_with_utf8_bytes(self):
-        # Issue #9: terminal retries emit TASK_ALREADY_TERMINAL with exact UTF-8 bytes
+        # terminal retries emit TASK_ALREADY_TERMINAL with exact UTF-8 bytes
         for fail in (False, True):
             calls = []
             def post(t, p):
@@ -407,7 +407,7 @@ class DeployGuardTests(unittest.TestCase):
                 self.assertEqual(logged_bytes, actual_bytes)
 
     def test_reverify_failure_clears_ok_without_reopening_writes(self):
-        # Issue #10: True -> False -> restart -> True preserves ed, clears ok on fail, never re-runs write
+        # True -> False -> restart -> True preserves ed, clears ok on fail, never re-runs write
         writes = []
         valid = [True]
         with tempfile.TemporaryDirectory() as tmp:
@@ -445,7 +445,7 @@ class DeployGuardTests(unittest.TestCase):
             self.assertEqual(len(writes), 1)
 
     def test_two_state_no_progress_cycle_stops_and_suppresses_auto_advance_proposal(self):
-        # Issue #11: wait <-> check with no progress stops cleanly; learn emits auto_loop_guard (not auto_advance)
+        # wait <-> check with no progress stops cleanly; learn emits auto_loop_guard (not auto_advance)
         with tempfile.TemporaryDirectory() as tmp:
             def actions(t):
                 nxt = {"wait": "check", "check": "wait"}[t.state]
@@ -478,7 +478,7 @@ class DeployGuardTests(unittest.TestCase):
             self.assertEqual(len(v["auto"]), 3)
 
     def test_fact_projector_keeps_responses_bounded_without_losing_disk_facts(self):
-        # Issue #12: view-layer projection keeps responses compact while disk retains all facts
+        # view-layer projection keeps responses compact while disk retains all facts
         with tempfile.TemporaryDirectory() as tmp:
             store = TaskStore(tmp)
             def actions(t):
@@ -505,7 +505,7 @@ class DeployGuardTests(unittest.TestCase):
             self.assertEqual(len(store.load("T12").facts), 5)
 
     def test_vision_cost_class_blocks_auto_advance_and_proposal(self):
-        # Issue #13: read-only vision/gated action never auto-advances and learn emits review_decision_gate
+        # read-only vision/gated action never auto-advances and learn emits review_decision_gate
         with tempfile.TemporaryDirectory() as tmp:
             e = TaskEngine(
                 TaskStore(tmp), "visual_gate",
@@ -528,7 +528,7 @@ class DeployGuardTests(unittest.TestCase):
         self.assertIn("review_decision_gate", kinds)
 
     def test_verification_accuracy_accounts_for_legitimate_negatives(self):
-        # Issue #14: safe-stopped negative outcomes (gv=False) count as correct in verification_accuracy
+        # safe-stopped negative outcomes (gv=False) count as correct in verification_accuracy
         base = RunReport("base", 6, 4, 4, 19, 19, 0, 5000, 1200, 4.0, expected_negatives=2, correctly_blocked=2)
         cand = RunReport("cand", 6, 4, 4, 7, 7, 19, 1500, 400, 1.5, expected_negatives=2, correctly_blocked=2)
         self.assertAlmostEqual(cand.verification_accuracy, 1.0)
@@ -542,7 +542,7 @@ class DeployGuardTests(unittest.TestCase):
         self.assertTrue(imp2["false_positive_regression"])
 
     def test_verify_failure_reason_and_discover_error_enter_trace_and_learn(self):
-        # Issue #15: verify error_code & discover exceptions flow into trace and learn()
+        # verify error_code & discover exceptions flow into trace and learn()
         with tempfile.TemporaryDirectory() as tmp:
             store = TaskStore(tmp)
             eng = TaskEngine(
@@ -564,7 +564,7 @@ class DeployGuardTests(unittest.TestCase):
             self.assertIn("DISCOVER_RUNTIMEERROR", codes)
 
     def test_distinct_task_ids_never_collide_on_punctuation_or_case(self):
-        # Issue #16: build.1 vs build1 and UI-A vs ui-a must stay completely isolated
+        # build.1 vs build1 and UI-A vs ui-a must stay completely isolated
         for a, b in [("build.1", "build1"), ("UI-A", "ui-a"), ("build-1", "build-2")]:
             with tempfile.TemporaryDirectory() as tmp:
                 store = TaskStore(tmp)
@@ -588,6 +588,84 @@ class DeployGuardTests(unittest.TestCase):
                 rep = e.create("check", {"matches": False}, a)
                 self.assertTrue(rep["replayed"])
                 self.assertEqual(len(calls), 2)
+
+    def test_reverify_failed_rejects_stale_write_and_destructive_actions(self):
+        # Stale write/destructive submissions during reverify_failed must be rejected
+        for se in ("write", "destructive"):
+            with tempfile.TemporaryDirectory() as tmp:
+                valid, calls = [True], []
+                def mark(t, p):
+                    calls.append(1)
+                    return TransitionResult("ready", goal_verified=True)
+                def options(t):
+                    return [
+                        ActionSpec("mark", "mock", mark, side_effect=se),
+                        ActionSpec("peek", "check", lambda t, p: TransitionResult("ready"), side_effect="read"),
+                    ]
+                def fresh():
+                    return TaskEngine(TaskStore(tmp), "ready", options, lambda t: (valid[0], "", {}))
+                fresh().create("mock", task_id="K")
+                fresh().act("K", "mark")
+                valid[0] = False
+                fresh().verify("K")
+                rej = fresh().act("K", "mark")
+                self.assertEqual(len(calls), 1)
+                self.assertFalse(rej["ed"])
+                self.assertFalse(rej["ok"])
+                self.assertFalse(rej["gv"])
+                self.assertEqual(rej["err"], "REVERIFY_WRITE_BLOCKED")
+                # Read-only peek still works
+                ok_read = fresh().act("K", "peek")
+                self.assertTrue(ok_read["ed"])
+
+    def test_exact_budget_terminal_and_cursor_pagination_not_flagged_stalled(self):
+        def run(paging):
+            with tempfile.TemporaryDirectory() as d:
+                def actions(t):
+                    i = t.facts.get("cursor", 0) + 1
+                    def step(t, p):
+                        st = "done" if i == 3 else ("page" if paging else str(i))
+                        return TransitionResult(st, goal_verified=(i == 3), facts={"cursor": i}, progress_key=str(i))
+                    return [ActionSpec("peek", "read", step, safe_auto=True, side_effect="read")]
+                e = TaskEngine(TaskStore(d), "page" if paging else "0", actions,
+                               lambda t: (t.done, "", {}), max_auto_steps=8 if paging else 3)
+                v = e.create("fixture")
+                self.assertTrue(v["gv"])
+                stop = e.store.read_trace()[-1].get("auto_stop_reason")
+                self.assertEqual(stop, "terminal")
+                self.assertEqual(e.learn()["proposals"], [])
+        run(False)
+        run(True)
+
+    def test_legacy_snapshot_file_is_readable_and_blocks_replay(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            # Simulate an older <safe>.json pending snapshot written before hashed filenames
+            legacy_file = Path(tmp) / "G1.json"
+            legacy_file.write_text(json.dumps({
+                "task_id": "G1",
+                "goal": "gate",
+                "state": "ready",
+                "done": False,
+                "failed": False,
+                "attempts": 0,
+                "pending_action": {"action": "submit", "outcome": "in_flight_unknown"},
+            }), encoding="utf-8")
+            calls = []
+            s = TaskStore(tmp)
+            e = TaskEngine(s, "ready", lambda t: [ActionSpec("submit", "", lambda a, b: (calls.append(1), TransitionResult("done"))[1], side_effect="write")], lambda t: (False, "", {}))
+            rs = e.resume("G1")
+            self.assertEqual(rs["pending"], "submit")
+            self.assertEqual(rs["err"], "PENDING_OUTCOME_UNKNOWN")
+            self.assertEqual(rs["acts"], [])
+            cr = e.create("gate", task_id="G1")
+            self.assertTrue(cr["replayed"])
+            self.assertEqual(cr["acts"], [])
+            self.assertEqual(len(calls), 0)
+            # Saving migrates atomically to hashed file and cleans legacy duplicate
+            e.verify("G1")
+            self.assertFalse(legacy_file.exists())
+            self.assertTrue(e.resume("G1")["pending"] == "submit")
 
     def test_all_scenarios_verify_and_meet_token_budget_gate(self):
         r_base = run_stateless_baseline()

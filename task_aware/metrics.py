@@ -38,7 +38,7 @@ class RunReport:
     avg_actual_search_space: float | None = None
     errors_caught: int = 0
     false_positives: int = 0
-    # Issue #14: distinguish legitimate negative outcomes (safe stop with gv=False)
+    # distinguish legitimate negative outcomes (safe stop with gv=False)
     # from true verification regressions.
     expected_negatives: int = 0
     correctly_blocked: int = 0
@@ -122,7 +122,7 @@ def analyze_trace(
             transitions[key] += 1
             if ev.get("effect_delivered") and not ev.get("goal_verified"):
                 unverified_effects += 1
-            if ev.get("auto") and ev.get("from") == ev.get("to"):
+            if ev.get("auto") and ev.get("from") == ev.get("to") and not ev.get("progressed"):
                 auto_loops[(ev.get("from", "?"), ev.get("action", "?"))] += 1
             if ev.get("error_code"):
                 failures[(ev.get("from", "?"), ev["error_code"])] += 1
