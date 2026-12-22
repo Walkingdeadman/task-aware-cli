@@ -40,6 +40,21 @@ python3 examples/deploy_guard/benchmark.py
 
 ---
 
+## For AI Agents (Copy-Paste Prompt)
+
+Copy the block below and send it to your coding agent to apply this methodology to your own CLI or automation workflow:
+
+```text
+Read README.en.md, METHODOLOGY.md, and prompts/iterate-task-cli.md from https://github.com/armyja/task-aware-cli (and docs/EDGE_AGENTS.md for edge, GUI, or multimodal tasks), then evaluate and optimize <target task or CLI path> in this repo:
+
+1. Start with offline, side-effect-free fixtures and measure the baseline (UTF-8 bytes, approx tokens, turns, verify_rate / verification_accuracy, including legitimate negative cases).
+2. If stateful control genuinely helps, build a compact state contract (short keys + short action IDs) preserving `ed` and `gv`, with `dry_run` isolation, write-ahead `pending_action`, `side_effect`/idempotency/vision gates, independent `verify`, and regression tests. If a single-shot summary script is better, say so directly.
+3. Report an honest before/after comparison table.
+4. If you discover a bug in task-aware-cli or a gap in the methodology, build a minimal offline reproduction stripped of all private paths, accounts, credentials, and internal details, and open an issue at https://github.com/armyja/task-aware-cli/issues.
+```
+
+---
+
 ## Quick Start
 
 ```bash

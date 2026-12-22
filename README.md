@@ -68,6 +68,21 @@ python3 -m unittest discover -s tests -v
 
 ---
 
+## 给 AI Agent 的快速入口
+
+直接复制下面这段话发给你的 Coding Agent（如 Claude Code、Codex、Antigravity 等），即可按本仓库的方法论评估并优化你自己的命令行或自动化任务：
+
+```text
+请先阅读 https://github.com/armyja/task-aware-cli 的 README.md、METHODOLOGY.md 和 prompts/iterate-task-cli.md（若涉及端侧/GUI/多模态，一并参考 docs/EDGE_AGENTS.md），然后评估并优化我当前项目中的 <目标任务或 CLI 路径>：
+
+1. 先用离线/无副作用的 fixture 记录基线（UTF-8 bytes、估算 Tokens、决策轮数、verify_rate / verification_accuracy，以及是否包含合法负例）。
+2. 如果确实适合状态化，直接设计紧凑状态契约（短键名 + 短动作 ID），始终保留 ed 与 gv，做好 dry_run 隔离、write 前持久化 pending_action、side_effect / 幂等 / 视觉成本分级与独立 verify，并用回归测试验证收益；如果只是一次性只读查询，直接如实建议单次汇总脚本。
+3. 完成后输出前后对比表。
+4. 如果在试用过程中发现 task-aware-cli 框架本身有缺陷或方法论有缺口，请先做最小离线复现并剔除所有私有路径、账号、凭据与业务敏感信息，再到 https://github.com/armyja/task-aware-cli/issues 提交 Issue。
+```
+
+---
+
 ## 仓库结构
 
 ```text
