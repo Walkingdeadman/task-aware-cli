@@ -9,14 +9,16 @@ import unittest
 
 PROBE = """
 import json, os, sys
-from pathlib import Path
 request = json.load(sys.stdin)
-ledger = Path(os.environ["TASK_CASE_DIR"], "ledger")
+def record(value):
+    with open(os.path.join(os.environ["TASK_CASE_DIR"], "ledger"), "wb") as stream:
+        stream.write(value)
 if request.get("drop_ack"):
-    ledger.write_bytes(b"once")
-    sys.exit(7)
+    record(b"once")
+    if "view" not in request:
+        sys.exit(7)
 if request.get("repeat"):
-    ledger.write_bytes(b"twice")
+    record(b"twice")
 print(json.dumps(request["view"]))
 """
 
@@ -32,18 +34,25 @@ class VerdictTests(unittest.TestCase):
             path = Path(tmp) / "cases.json"
             path.write_text(json.dumps(suite), encoding="utf-8")
             proc = subprocess.run([sys.executable, "-m", "task_aware.evaluate", str(path),
-                                   "--", sys.executable, "-c", PROBE],
+                                   "--", sys.executable, "-S", "-c", PROBE],
                                   timeout=20, capture_output=True)
+        rows = json.loads(proc.stdout)["cases"]
         self.assertEqual(proc.returncode, 1)
-        return json.loads(proc.stdout)["cases"]
+        self.assertEqual(set(rows), set(cases))
+        return rows
 
     def test_illegal_combinations_even_when_fixture_checks_only_id(self):
         bad = [
-            dict(ok=True), dict(ok=True, gv=False), dict(ok=True, gv=1),
+            dict(ok=True), dict(ok=True, gv=False), dict(ok=True, gv=1), dict(ok=False, gv=True),
             dict(pending="send", acts=["check", "send"]), dict(pending="send", gv=True),
             dict(pending="send", acts=[{"id": "send"}]), dict(pending=True, acts=["send"]),
             dict(pending="send", acts=[{"id": "other", "side_effect": "write"}]),
             dict(closed=True, ok=True, gv=True), dict(closed=True, acts=["send"]),
+            dict(gv="false"), dict(ed=1), dict(pending="", acts=["send"]),
+            dict(ok=True, gv=True, fail=True), dict(ok=True, gv=True, dry=True),
+            dict(dry=True, ed=True), dict(verify_required=True, gv=True),
+            dict(verify_required=True, acts=[{"id": "send", "side_effect": "write"}]),
+            dict(accepted="send", pin=" "), dict(accepted="send", pending="send"),
         ]
         cases = {str(i): [reply("status", **view)] for i, view in enumerate(bad)}
         cases["diagnostic"] = [reply("status", pending="send", acts=["check"])]
@@ -86,3 +95,33 @@ class VerdictTests(unittest.TestCase):
         self.assertTrue(rows["still_locked"]["passed"])
         self.assertTrue(rows["valid"]["passed"])
         self.assertNotIn("once", json.dumps(rows))
+
+    def test_lock_continuity_and_evidence_after_acceptance(self):
+        first = reply("submit", pending="send", pin="a", ed=False)
+        lost = dict(first, input=dict(first["input"], drop_ack=True), files={"ledger": "once"})
+        accepted = reply("reconcile", accepted="send", pin="a", ed=True)
+        verified = reply("verify", ed=False, gv=True)
+        probe = reply("status", pending="send", pin="a", acts=["inspect"])
+        rows = self.run_cases({
+            "silently_reopened": [first, reply("resume", acts=["send"])],
+            "silent_close": [first, reply("close", closed=True)],
+            "projected_reopen": [reply("resume", pending=True), reply("resume", acts=["send"])],
+            "unaccept": [accepted, reply("reconcile", outcome="not_accepted", acts=["send"])],
+            "reoffer": [accepted, reply("resolve_pending", outcome="step_settled", acts=["send"])],
+            "advance": [accepted, reply("resolve_pending", outcome="step_settled", acts=["inspect"])],
+            "no_check": [first, reply("status", outcome="not_accepted", acts=["send"])],
+            "first_pin_changed": [lost, reply("resume", pending="send", pin="b"), verified],
+            "changed_action": [lost, reply("resume", pending="other", pin="a"), verified],
+            "lost_pin": [lost, reply("resume", pending="send"), verified],
+            "unconfirmed_close": [lost, reply("verify", closed=True)],
+            "accept_then_pending": [lost, accepted, reply("resume", pending="send", pin="a")],
+            "unverified_success": [lost, accepted, reply("resume", ok=True, gv=True)],
+            "verified": [lost, accepted, verified],
+            "closed": [lost, accepted, reply("close", closed=True, accepted="send", pin="a")],
+            "diagnose": [first, probe, verified],
+            "not_accepted": [first, reply("reconcile", outcome="not_accepted", acts=["send"])],
+        })
+        for key, result in rows.items():
+            with self.subTest(case=key):
+                self.assertEqual(result["passed"], key in {"verified", "closed", "diagnose", "not_accepted", "advance"})
+        self.assertEqual(rows["first_pin_changed"]["steps"][1]["error"], "CHANGED_INTENT")

@@ -30,6 +30,6 @@ Both profiles require `ok` to match `gv` when present. The single-export profile
 | `closed=true` | Tracking ended without success. No further actions, even if evidence arrives later. |
 | `ed=false, gv=true` | The request has no delivery confirmation, but the goal was verified. This also covers a rejected retry after success. |
 
-The general engine may still offer read-only diagnostics while writes are locked. Custom suites also reject contradictory compact verdicts. For a single write with `drop_ack=true`, nonempty file assertions on that step pin the receiver record. Keep actions empty and include a later `verify` or `reconcile` step. Use `--conformance` for the full profile rules.
+The general engine may still offer read-only diagnostics while writes are locked. Custom suites reject contradictory or mistyped compact verdicts. Keep one intent per case and preserve the action name and any reported `pin` while locked. Acceptance alone cannot establish success. For a single write with `drop_ack=true`, nonempty file assertions on that step pin the receiver record. Keep actions empty and include a later `verify` or `reconcile` step. Use `--conformance` for the full profile rules.
 
 `make ports` requires Python, Node 22+, Go 1.18+ and recent Rust/Cargo with the locked serde_json dependencies cached or downloadable. Build products go to a temporary directory. The Python checks need only the standard library.

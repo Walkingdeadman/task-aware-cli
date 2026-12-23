@@ -49,57 +49,107 @@ def validate(cases):
 
 def _consistent(view, closed=False):
     """Common compact fields, without imposing the export profile on custom CLIs."""
-    if any(type(view[k]) is not bool for k in ("ok", "closed") if k in view):
+    flags = ("ok", "ed", "gv", "closed", "fail", "dry", "verify_required")
+    if any(type(view[k]) is not bool for k in flags if k in view):
         return False
-    if view.get("ok") is True and view.get("gv") is not True:
+    if "ok" in view and view["ok"] != view.get("gv", False):
+        return False
+    if view.get("dry") and (view.get("ed") or view.get("gv")):
         return False
     actions = view.get("acts", [])
+    if not isinstance(actions, list):
+        return False
     if (closed or view.get("closed")) and (actions or view.get("gv") or view.get("pending")):
         return False
-    locked = view.get("pending") or view.get("accepted")
-    if not locked:
-        return True
-    if view.get("gv") or (view.get("pending") and view.get("accepted")):
+    if view.get("fail") and (view.get("gv") or actions):
         return False
-    # A projected observer reports only a boolean and cannot authorize actions.
-    if locked is True:
-        return not actions
-    if not isinstance(locked, str) or not isinstance(actions, list):
+
+    locks = [view[k] for k in ("pending", "accepted", "verify_required")
+             if k in view and view[k] is not False]
+    if not locks:
+        return True
+    if len(locks) != 1 or view.get("gv") or view.get("fail"):
+        return False
+    if "pin" in view and (not isinstance(view["pin"], str) or not view["pin"].strip()):
+        return False
+    locked = locks[0]
+    if locked is True and not view.get("verify_required"):
+        return not actions  # A projected observer cannot authorize actions.
+    if not view.get("verify_required") and (not isinstance(locked, str) or not locked.strip()):
         return False
     for action in actions:
         if isinstance(action, dict):
             if action.get("side_effect", "read") != "read":
                 return False
             action = action.get("id")
-        if not isinstance(action, str) or action == locked:
+        if not isinstance(action, str) or not action.strip() or action == locked:
             return False
     return True
 
 
-def _check_receipt(context, step, view):
-    """A drop_ack fixture with a receiver record needs a later observable check."""
+def _check_transition(context, step, view):
+    """Follow one write until it is verified, explicitly settled or closed."""
     request = step["input"]
     if request.get("drop_ack") is True and "receipt" not in context:
         evidence = {k: v for k, v in step.get("files", {}).items() if v}
         if evidence:
             context["receipt"] = evidence
-            context["unresolved"] = True
+            context["needs_check"] = True
             if view is None:
-                return True
-    if "receipt" not in context:
-        return True
-    if view is None or view.get("acts"):
-        return False
-    if not context["unresolved"]:
-        return True
-    if request.get("op") in ("verify", "reconcile") and request.get("drop_ack") is not True:
-        if view.get("gv") is True or view.get("accepted") or view.get("closed"):
-            context["unresolved"] = False
-            return True
-        if view.get("gv") is False and view.get("pending"):
-            # A failed check may end safely, but cannot unlock the next step.
-            context["checked_pending"] = True
-    return bool(view.get("pending"))
+                return None
+    pinned = "receipt" in context
+    if view is None:
+        return "RECONCILIATION_REQUIRED" if pinned else None
+    if pinned and view.get("acts"):
+        return "RECONCILIATION_REQUIRED"
+
+    pending, accepted = view.get("pending"), view.get("accepted")
+    lock = pending or accepted
+    if lock:
+        context["locked"] = True
+        if isinstance(lock, str) and context.setdefault("action", lock) != lock:
+            return "CHANGED_INTENT"
+        if "pin" in view and context.setdefault("pin", view["pin"]) != view["pin"]:
+            return "CHANGED_INTENT"
+        if isinstance(lock, str) and "pin" in context and "pin" not in view:
+            return "CHANGED_INTENT"
+        if pending and context.get("accepted"):
+            return "RECONCILIATION_REQUIRED"
+
+    op = request.get("op")
+    check = op in ("verify", "reconcile") and request.get("drop_ack") is not True
+    if pinned and not context.get("verified"):
+        if check and (view.get("gv") or accepted or (pending and view.get("gv") is False)):
+            context["needs_check"] = False
+        elif not pending and not (context.get("accepted") and (accepted or view.get("closed"))):
+            return "RECONCILIATION_REQUIRED"
+        if view.get("gv"):
+            context["verified"] = True
+
+    if view.get("closed"):
+        if context.get("locked") and not (accepted or context.get("accepted")):
+            return "RECONCILIATION_REQUIRED"
+        context["closed"] = True
+    if accepted:
+        context["accepted"] = True
+    if not lock and context.get("locked"):
+        outcome = view.get("outcome")
+        settled = (op in ("reconcile", "resolve_pending", "reconcile_pending")
+                   and outcome in ("not_accepted", "step_settled"))
+        if settled and outcome == "not_accepted" and context.get("accepted"):
+            return "RECONCILIATION_REQUIRED"
+        if settled and outcome == "step_settled" and "action" in context:
+            context["settled_action"] = context["action"]
+        if (check and view.get("gv")) or (not pinned and settled) or view.get("closed"):
+            for key in ("locked", "action", "pin", "accepted"):
+                context.pop(key, None)
+        elif view.get("acts") or view.get("gv"):
+            return "RECONCILIATION_REQUIRED"
+    if "settled_action" in context:
+        for action in view.get("acts", []):
+            if (action.get("id") if isinstance(action, dict) else action) == context["settled_action"]:
+                return "INVALID_CONTRACT"
+    return None
 
 
 def check_step(command, step, root, timeout, profile=None, context=None):
@@ -122,22 +172,19 @@ def check_step(command, step, root, timeout, profile=None, context=None):
             return {**result, "error": "INVALID_JSON"}
         if not isinstance(view, dict):
             return {**result, "error": "INVALID_VIEW"}
-        closed = context is not None and context.get("closed", False)
-        if not _consistent(view, closed) or (profile and not conformance.valid_view(view, profile)):
+        if profile and not conformance.valid_view(view, profile):
             return {**result, "error": "INVALID_CONTRACT"}
-        if context is not None and view.get("closed"):
-            context["closed"] = True
-        if context is not None and "pin" in view and (profile == "recovery" or "receipt" in context):
-            if context.setdefault("pin", view["pin"]) != view["pin"]:
-                return {**result, "error": "CHANGED_INTENT"}
         # A JSON number such as 1 must not pass as a boolean true.
         for key, expected in step.get("expect", {}).items():
             if key not in view or json.dumps(view[key], sort_keys=True) != json.dumps(expected, sort_keys=True):
                 return {**result, "error": "MISMATCH", "field": key}
+        if not _consistent(view, context is not None and context.get("closed", False)):
+            return {**result, "error": "INVALID_CONTRACT"}
     files = step.get("files", {})
     if context is not None:
-        if not _check_receipt(context, step, view):
-            return {**result, "error": "RECONCILIATION_REQUIRED"}
+        error = _check_transition(context, step, view)
+        if error:
+            return {**result, "error": error}
         receipt = context.get("receipt", {})
         if any(k in files and files[k] != v for k, v in receipt.items()):
             return {**result, "error": "EVIDENCE_MISMATCH"}
@@ -169,7 +216,7 @@ def evaluate(cases, command, timeout=5, *, profile=None):
                 if "error" in result:
                     break
             else:
-                if context.get("unresolved") and not context.get("checked_pending"):
+                if context.get("needs_check"):
                     steps[-1]["error"] = "RECONCILIATION_REQUIRED"
         rows[case["id"]] = {"passed": "error" not in steps[-1], "steps": steps}
     return {"passed": sum(row["passed"] for row in rows.values()), "total": len(rows), "cases": rows}
