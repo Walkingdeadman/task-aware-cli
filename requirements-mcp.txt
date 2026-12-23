@@ -1,0 +1,2 @@
+# Optional. Only the local MCP server and its integration test need this SDK.
+mcp==1.30.0

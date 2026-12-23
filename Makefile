@@ -28,3 +28,7 @@ check: test quick bench player snapshots
 .PHONY: ports
 ports:
 	python3 -m examples.ports.check
+
+.PHONY: mcp-check
+mcp-check:
+	python3 -m examples.minimal.mcp_check
