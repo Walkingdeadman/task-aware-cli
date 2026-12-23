@@ -1,0 +1,36 @@
+# Choose a model and answer format before inference
+
+[中文](ROUTING.md)
+
+When a tool already knows its domain, use prior measurements to select a model and answer format before asking a question. Each policy uses one request per case. This [example](../examples/minimal/routing.py) replays recorded predictions and costs with the Python standard library. It needs no network or model weights.
+
+```bash
+python3 -m examples.minimal.routing
+python3 -m examples.minimal.routing --target 95 --details
+```
+
+## Read the results
+
+| Replay on 72 new cases | Correct | 3B calls | Input tokens | Warm request seconds |
+|---|---:|---:|---:|---:|
+| 2B fixed ABC | 50 | 0 | 5,410 | 29.596 |
+| 2B semantic letters | 54 | 0 | 5,410 | 29.415 |
+| 3B fixed ABC | 68 | 72 | 5,021 | 48.395 |
+| Select model by domain | 67 | 48 | 5,146 | 41.825 |
+| Select model and format by domain | 67 | 24 | 5,280 | 35.555 |
+
+Compared with all 3B, the last row lost one correct answer, took 26.5% less summed request time and used 5.2% more input tokens. Use `--details` to see paired gains and losses by ID, including the lost case `x048`. A single small sample cannot establish equivalence. Every policy uses 72 model calls and samples 72 letters.
+
+1. **Select** using only the 144 `select` rows of [routing.csv](../examples/minimal/routing.csv), 48 per domain. Minimize measured time among configurations meeting the target. When none qualify, maximize correct answers first, then minimize time. Inspect `below_target_on_selection` and withhold those configurations when the requirement is strict.
+2. **Freeze** the choices. Both targets yield 2B fixed ABC for tickets, 2B semantic letters for returns and 3B fixed ABC for media. Tickets and media fell short of 90% during selection. The caller supplies the domain before inference. Routing has no access to the answer key.
+3. **Score** on the 72 `heldout` rows, 24 per domain. Read the selected prediction, input count and time for each paired ID. Here 67/72 clears 90% overall. No policy reaches 95%. Exit zero means the replay ran. Check `meets_target_overall` separately. Use fresh cases if you tune the policy again.
+
+## Data and limits
+
+One author wrote and labeled synthetic short requests in English and Chinese, evenly split in both sets. Some patterns recur. The domain differences in an earlier format comparison on the 144 cases motivated this follow-up. The choices were fixed before inference on the additional 72. The file preserves one observation for each of `2B`, `2B_code` and `3B` per case, 648 in total.
+
+- `id` is an anonymous case ID. `gold` and `*_pred` use class indices 0, 1, 2. The order is IT, Finance, Travel (IFT) for `desk`, Refund, Exchange, Fix (REF) for `shop`, and Captions, Translation, Summary (CTS) for `media`. Only `2B_code` answers with the letters in parentheses. The others use ABC.
+- `*_input` counts actual input tokens including the chat template. `*_us` measures sending a local request through parsing its response, rounded to microseconds. Templates differ. Individual times vary. Sums exclude model startup, switching and orchestration.
+- Original runs used an Apple M1, four CPU threads, a 2,048-token window, Qwen3.5-2B and Qwen2.5-3B-Instruct, both Q4_K_M. Each request started with empty context and greedily selected one legal letter. Replay recomputes policy selection and scoring only. It cannot remeasure inference, end-to-end latency, energy, billing or real-world performance.
+
+For your own task, define the domain, external success evidence and safe stops. Reserve fresh cases from other authors. Run every candidate on the same inputs and include tool definitions, vision and review costs in your acceptance criteria. Keep write authorization and independent checks separate from model selection.
