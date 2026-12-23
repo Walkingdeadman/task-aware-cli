@@ -30,6 +30,12 @@ class RoutingReplayTests(unittest.TestCase):
         self.assertFalse(strict["meets_target_overall"])
         self.assertEqual(strict["lost_vs_3B"], 1)
 
+    def test_equal_scores_can_hide_a_regression(self):
+        self.assertNotIn("format_pairs", routing.replay(self.groups, 90))
+        desk = routing.replay(self.groups, 90, details=True)["format_pairs"]["desk"]
+        self.assertEqual(desk, {"cases": 24, "baseline_correct": 21, "candidate_correct": 21,
+                                "retained": 20, "lost": ["x041"], "gained": ["x048"]})
+
     def test_new_labels_and_times_cannot_change_model_choice(self):
         before = routing.replay(self.groups, 90)["heldout"]["by_domain_and_format"]
         for row in self.groups["heldout"]:

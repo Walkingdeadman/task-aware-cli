@@ -39,7 +39,7 @@
 
 ## 三、越用越稳、越省 Token 的飞轮：Propose → Test → Promote
 
-不要让 AI 在生产运行时“边跑边改工具脚本”——一次误判就会污染状态机。正确做法是拆成 **运行时（快、稳、短上下文）** 与 **演进时（有测试、可回滚、有预算门禁）**：
+把可复用的步骤、成功依据和失败用例保存在项目里。运行时只执行已验收的版本，改进建议先离线复核。先给验证器一个[看似成功的错误结果](docs/EVALUATION.md)，确认它能发现问题。更换模型、提示或工具版本时，逐项检查原先做对的任务是否仍然正确，再比较成本。
 
 ```text
 运行任务
@@ -54,7 +54,7 @@ task learn 分析 Trace（可配 min_error_count 与 bytes_threshold）
    │  ⑤ 写入后缺少验证 → 补充独立下游证据和核验步骤
    ▼
 Propose → Test & Gate（回归测试 + Token 预算门禁）
-   │  1) 所有历史场景 verify_rate 不得退化（compare_stages 显式标记 verify_rate_regression）
+   │  1) 历史场景 verify_rate 不得退化，核对实物并排查逐例退化、遗漏、误放行和重复写入
    │  2) dry_run 永远不能置 gv=true；destructive 永远不能自动执行
    │  3) tokens / UTF-8 bytes / turns 不得比上一版显著退化
    ▼

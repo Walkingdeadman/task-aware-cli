@@ -25,6 +25,12 @@ Compared with all 3B, the last row lost one correct answer, took 26.5% less summ
 2. **Freeze** the choices. Both targets yield 2B fixed ABC for tickets, 2B semantic letters for returns and 3B fixed ABC for media. Tickets and media fell short of 90% during selection. The caller supplies the domain before inference. Routing has no access to the answer key.
 3. **Score** on the 72 `heldout` rows, 24 per domain. Read the selected prediction, input count and time for each paired ID. Here 67/72 clears 90% overall. No policy reaches 95%. Exit zero means the replay ran. Check `meets_target_overall` separately. Use fresh cases if you tune the policy again.
 
+## Changing a model or response format
+
+Keep tasks, evidence requirements and tool permissions fixed. Compare the same IDs and report losses and gains separately. In `--details`, see `format_pairs.desk`. Switching the 2B model from ABC to semantic letters kept the score at 21/24. It lost `x041` and gained `x048`, retaining 20 of the 21 previously correct answers. Resolve missing pairs first. Omit the retention rate if the baseline got none right.
+
+When switching models mid-task, resume from durable state and downstream records. Reconcile pending writes first and stop if evidence is missing. A saved prediction can still be wrong. After confirming non-acceptance, check the source revision, rules and authorization before reusing a previous choice. Check business decisions, delivered results and duplicate writes separately before comparing cost per correct completion.
+
 ## Data and limits
 
 One author wrote and labeled synthetic short requests in English and Chinese, evenly split in both sets. Some patterns recur. The domain differences in an earlier format comparison on the 144 cases motivated this follow-up. The choices were fixed before inference on the additional 72. The file preserves one observation for each of `2B`, `2B_code` and `3B` per case, 648 in total.

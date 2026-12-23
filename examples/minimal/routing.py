@@ -68,6 +68,14 @@ def score(rows, policy):
             "gained_vs_3B": gained, "lost_vs_3B": lost}
 
 
+def format_pairs(rows):
+    """Compare the two 2B answer formats on the very same labeled requests."""
+    old = {r["id"] for r in rows if r["2B_pred"] == r["gold"]}
+    new = {r["id"] for r in rows if r["2B_code_pred"] == r["gold"]}
+    return {"cases": len(rows), "baseline_correct": len(old), "candidate_correct": len(new),
+            "retained": len(old & new), "lost": sorted(old - new), "gained": sorted(new - old)}
+
+
 def replay(groups, target, *, details=False):
     rows = groups["heldout"]
     scores = {k: score(rows, dict.fromkeys(DOMAINS, k)) for k in CONFIGS}
@@ -80,9 +88,14 @@ def replay(groups, target, *, details=False):
         if not details:
             for field in ("gained_vs_3B", "lost_vs_3B"):
                 result[field] = len(result[field])
-    return {"source": "recorded_requests", "selection_target_pct": target,
-            "selection_cases": len(groups["select"]), "heldout_cases": len(rows),
-            "heldout": scores}
+    report = {"source": "recorded_requests", "selection_target_pct": target,
+              "selection_cases": len(groups["select"]), "heldout_cases": len(rows),
+              "heldout": scores}
+    if details:
+        report["format_pairs"] = {
+            domain: format_pairs([r for r in rows if r["domain"] == domain]) for domain in DOMAINS
+        }
+    return report
 
 
 if __name__ == "__main__":
