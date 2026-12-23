@@ -2,7 +2,25 @@
 
 先选最小方案。已有作业 ID，只想知道能否取到正确产物时，先用[一次汇总](../examples/minimal/inspect_job.py)。需要发起导出并在丢回执后续跑时，复用同一验证器，加上[持久化和对账](../examples/minimal/export_job.py)。
 
-在仓库根目录执行，Python 入口用标准库。Node.js 仅用于可选的第二种实现。
+## 一条命令复现实验
+
+在仓库根目录运行 `python3 -m examples.minimal.compare`。只用 Python 标准库，无需模型、账号或网络。输出 JSON，任一判定或恢复用例失败时退出码非零。
+
+[对照脚本](../examples/minimal/compare.py) 对 [read.json](../examples/minimal/read.json) 的 4 个用例、6 次判定使用同一个验证器。逐步方案先取状态和目标标识，只有已完成且标识有效才取产物。汇总方案在工具内核对产物。两者逐条对照预期，6 次判定都正确，误放行 0 次。
+
+| 模拟给 Agent 的返回 | 调用数 | 合计 UTF-8 字节 |
+|---|---:|---:|
+| 逐步取状态与产物 | 8 | 248 |
+| 一次汇总，含判定和原因 | 6 | 276 |
+| 同一汇总只投影 `gv` | 6 | 71 |
+
+按紧凑 JSON 计量，排除换行、请求、工具定义和最终实验报告。第三行只是第二行的字段裁剪。只有调用者仅需通过或停止时才这样裁剪，后续分支依赖原因时仍要保留。这里没有测 Token、模型正确率或执行耗时。
+
+恢复部分在独立临时目录中运行 [recovery.json](../examples/minimal/recovery.json) 的 3 个用例。`lost_ack_exits` 应为 `[7, 0, 0, 0]`，依次对应受理后进程退出、恢复、拒绝重发和读回核验。第三步命令正常完成，业务层拒绝了写入。验收器还要核对接收记录始终只有一行、产物匹配。恢复次数与只读调用数分开统计。
+
+## 单独查看每步结果
+
+以下命令输出逐例详情。Node.js 仅用于可选的第二种实现。
 
 ```bash
 python3 -m task_aware.evaluate examples/minimal/read.json -- python3 -m examples.minimal.inspect_job
