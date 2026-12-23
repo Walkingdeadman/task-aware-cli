@@ -1,6 +1,16 @@
-# Audit five execution strategies offline
+# Offline studies and examples
 
 [中文](BENCHMARKS.md)
+
+Run `make check` for the [engine](../task_aware/) and [contracts](../contracts/v1/) including crash recovery. It loads no recorded studies.
+
+| Target | Coverage |
+|---|---|
+| `make bench` | [Simulations and examples](../examples/) and [recorded studies](../experiments/) without new model calls |
+| `make test` | [All Python tests](../tests/), including examples and study regressions |
+| `make check-all` | All tests, minimal CLI checks and `make bench`. Run language ports, MCP and Lean separately |
+
+## Audit five execution strategies offline
 
 ```bash
 python3 -m experiments.five_arms
@@ -37,7 +47,7 @@ The 500 runs reuse 24 synthetic ticket texts. The public rows retain anonymous I
 
 ## Scripted simulations
 
-From the repository root, no model, phone or service is required. With Make installed, run `make check` for the full Python suite and offline examples.
+From the repository root, no model, phone or service is required.
 
 ```bash
 python3 examples/deploy_guard/benchmark.py

@@ -20,7 +20,8 @@ language profiles or `make mcp-check` inside the optional SDK environment.
 Preserve `ed` (confirmed delivery) separately from `gv` (verified goal).
 Keep previews isolated from writes. Compare the same case IDs and check
 artifacts, false positives and duplicate writes before measuring costs.
-Add an offline regression for a changed behavior. Run `make check` or the
-relevant commands in [Makefile](Makefile). Keep examples free of credentials
+Add an offline regression for a changed behavior. Run `make check` for core contracts,
+`make test` for all unit tests or `make check-all` to include offline studies.
+Keep examples free of credentials
 and live side effects. Distinguish simulated response bytes from measured
 model tokens and recorded replay from new inference.

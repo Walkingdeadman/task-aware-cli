@@ -30,6 +30,8 @@ Six offline checks take 8 → 6 calls and 248 → 276 response bytes. For pass/s
 
 Three recovery cases include `[7, 0, 0, 0]`. Exit after delivery, resume, refuse a duplicate, verify the file. One delivery. [Try your own file](docs/REGRESSION.en.md)
 
+Run `make check` for the core, [`make bench`](docs/BENCHMARKS.en.md) for offline studies or `make check-all` for the full Python suite.
+
 ## Can I send again after losing a reply?
 
 | Field | How to act |

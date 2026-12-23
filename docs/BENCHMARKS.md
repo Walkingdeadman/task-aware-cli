@@ -1,6 +1,16 @@
-# 五种执行方式的离线复核
+# 离线实验与示例索引
 
 [English](BENCHMARKS.en.md)
+
+核心在 [task_aware](../task_aware/)，协议在 [contracts/v1](../contracts/v1/)。`make check` 只验状态转换、存储恢复和契约，不加载实验记录。
+
+| 离线入口 | 覆盖范围 |
+|---|---|
+| `make bench` | [模拟与示例](../examples/)、[已封存记录复算](../experiments/)，不发起模型请求 |
+| `make test` | [全部 Python 单测](../tests/)，包括示例和实验的反例 |
+| `make check-all` | 全部单测、最小 CLI 验收和 `make bench`。跨语言、MCP 和 Lean 另跑 |
+
+## 五种执行方式的离线复核
 
 ```bash
 python3 -m experiments.five_arms
@@ -40,7 +50,7 @@ Apple M1、四线程 CPU、Qwen3.5-2B Q4_K_M，2,048 上下文，每次清空缓
 
 ## 固定策略模拟
 
-在仓库根目录运行，无需网络、模型或设备。安装了 Make 时可用 `make check` 运行整套 Python 离线检查。
+在仓库根目录运行，无需网络、模型或设备。
 
 ```bash
 python3 examples/deploy_guard/benchmark.py        # 分开测输出格式与自动推进

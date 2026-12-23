@@ -30,6 +30,8 @@ python3 -m examples.minimal.compare
 
 3 个恢复用例中，`[7, 0, 0, 0]` 表示写后退出、恢复、拒绝重发、核验成功。只受理一次。[用自己的文件复现](docs/REGRESSION.md)
 
+核心回归用 `make check`，离线实验用 [`make bench`](docs/BENCHMARKS.md)。`make check-all` 跑完整 Python 验收。
+
 ## 丢了回执，能再发吗？
 
 | 返回字段 | 怎么处理 |
