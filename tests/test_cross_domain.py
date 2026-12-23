@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfoNotFoundError
 
 from examples.transfer_suite import (
     _classify_local_time,
+    _parse_semantic_csv,
     run_all,
     run_x01_order_currency,
     run_x02_email_retry,
@@ -99,6 +100,32 @@ class CrossDomainTransferTests(unittest.TestCase):
         self.assertEqual(missing["writes"], 0)
         self.assertEqual(missing["err"], "CSV_MISSING_FIELDS")
         self.assertEqual(missing["missing"], ["unit_price"])
+
+    def test_x04_verifies_received_details_independently_of_parser(self) -> None:
+        def offset_prices(rows):
+            # Both totals are 66.00, even though both line prices changed.
+            rows[0]["unit_price"], rows[1]["unit_price"] = "13.00", "7.00"
+
+        for fault, change, correct in (
+            ("dropped", lambda rows: rows.pop(), False),
+            ("duplicate", lambda rows: rows[1].update(rows[0]), False),
+            ("wrong_price", lambda rows: rows[0].update(unit_price="999.99"), False),
+            ("same_total", offset_prices, False),
+            ("reordered", lambda rows: rows.reverse(), True),
+        ):
+            def parse(payload):
+                rows, err, report = _parse_semantic_csv(payload)
+                if not err:
+                    change(rows)
+                return rows, err, report
+
+            with self.subTest(fault=fault), patch("examples.transfer_suite._parse_semantic_csv", parse):
+                result = run_x04_csv_import()
+                valid = result["variants"]["bom_reordered_valid"]
+                self.assertEqual(valid["writes"], 1)
+                self.assertIs(valid["gv"], correct)
+                self.assertEqual(valid["verify_err"], None if correct else "ROW_MISMATCH")
+                self.assertIs(result["passed"], correct)
 
     def test_x05_inventory_sync_optimistic_version_guard(self) -> None:
         res = run_x05_inventory_sync()

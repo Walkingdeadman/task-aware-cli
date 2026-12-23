@@ -15,6 +15,7 @@ import hashlib
 import io
 import json
 import tempfile
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -437,11 +438,13 @@ def _parse_semantic_csv(raw_bytes: bytes) -> Tuple[List[Dict[str, str]], Optiona
 
 
 def run_x04_csv_import() -> Dict[str, Any]:
-    """Map CSV columns by semantic field; zero writes on ambiguous or missing columns."""
+    """Map columns, then check the receiver against an independent source manifest."""
     variants = [
         {
             "id": "bom_reordered_valid",
             "payload": "\ufeffPrice,Item_ID,Quantity\n12.50,A-1,4\n8.00,B-2,2\n".encode("utf-8"),
+            # Simulated upstream line items (sku, qty, unit_price), never given to the importer.
+            "manifest": [("A-1", "4", "12.50"), ("B-2", "2", "8.00")],
             "expect_ok": True,
             "expect_err": None,
             "expect_rows": 2,
@@ -494,11 +497,17 @@ def run_x04_csv_import() -> Dict[str, Any]:
                 facts={"row_count": len(rows), **report},
             )
 
-        def verify(task: TaskState, target: Dict[str, Any] = db) -> Tuple[bool, str, Dict[str, Any]]:
+        def verify(task: TaskState, target: Dict[str, Any] = db,
+                   manifest=case.get("manifest")) -> Tuple[bool, str, Dict[str, Any]]:
             if not target["rows"]:
                 return False, "NO_ROWS_IMPORTED: target unchanged", {"writes": target["writes"]}
-            ok = all(all(k in r for k in _CSV_REQUIRED) for r in target["rows"])
-            return ok, "rows verified" if ok else "ROW_SCHEMA_INVALID", {"row_count": len(target["rows"])}
+            if manifest is None:
+                return False, "MISSING_MANIFEST: no independent source details", {}
+            # Order may vary. Match exact field text and the multiplicity of each line.
+            received = Counter(tuple(row.get(k) for k in _CSV_REQUIRED) for row in target["rows"])
+            ok = received == Counter(manifest)
+            message = "rows verified" if ok else "ROW_MISMATCH: received details differ"
+            return ok, message, {"row_count": len(target["rows"])}
 
         def actions_for(task: TaskState) -> List[ActionSpec]:
             if task.state == "staged":
@@ -529,6 +538,7 @@ def run_x04_csv_import() -> Dict[str, Any]:
             "writes": db["writes"],
             "rows": len(db["rows"]),
             "err": act_view.get("err"),
+            "verify_err": ver_view.get("err"),
             "missing": act_view.get("facts", {}).get("missing", []),
             "conflicts": act_view.get("facts", {}).get("conflicts", {}),
         }
