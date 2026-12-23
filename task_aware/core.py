@@ -1843,11 +1843,14 @@ class TaskEngine:
         })
         return view
 
-    def learn(self, min_error_count: int = 2, bytes_threshold: int = 260) -> Dict[str, Any]:
-        """Analyze recorded traces and propose concrete improvements (never mutates code directly)."""
+    def learn(self, min_error_count: int = 2, bytes_threshold: int = 260, *,
+              recipes: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        """Read-only proposals. Only trusted recipes may supply regression cases."""
         from .metrics import analyze_trace
-        return analyze_trace(
-            self.store.read_trace(),
-            min_error_count=min_error_count,
-            bytes_threshold=bytes_threshold,
-        )
+        events = self.store.read_trace()
+        report = analyze_trace(events, min_error_count, bytes_threshold)
+        report["regression_candidates"] = []
+        if recipes is not None:
+            from .regression import select
+            report["regression_candidates"], report["selection"] = select(events, recipes)
+        return report

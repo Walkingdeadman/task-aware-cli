@@ -18,6 +18,7 @@ Run directly as a CLI:
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -249,6 +250,7 @@ def main(argv: List[str] | None = None) -> int:
     ln = sub.add_parser("learn")
     ln.add_argument("--min-errors", type=int, default=2)
     ln.add_argument("--bytes-threshold", type=int, default=260)
+    ln.add_argument("--recipes", type=Path, help="trusted offline regression templates")
 
     args = p.parse_args(argv)
     store = TaskStore(args.state_dir)
@@ -270,7 +272,16 @@ def main(argv: List[str] | None = None) -> int:
     elif args.cmd == "discover":
         out = engine.discover(args.task_id)
     elif args.cmd == "learn":
-        out = engine.learn(min_error_count=args.min_errors, bytes_threshold=args.bytes_threshold)
+        try:
+            recipes = json.loads(args.recipes.read_text(encoding="utf-8")) if args.recipes else None
+            if args.recipes and not isinstance(recipes, list):
+                raise ValueError("expected a recipe list")
+            out = engine.learn(args.min_errors, args.bytes_threshold, recipes=recipes)
+        except (OSError, ValueError):
+            p.error("check the trace directory and approved recipes")
+        proposals = out.pop("proposals")
+        out["diagnostics"] = [item for item in proposals if not item["requires_review"]]
+        out["policy_drafts"] = [item for item in proposals if item["requires_review"]]
     else:
         raise RuntimeError(f"unknown cmd: {args.cmd}")
 

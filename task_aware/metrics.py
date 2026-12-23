@@ -460,7 +460,7 @@ def analyze_trace(
                     "state": st,
                     "side_effect": "read",
                     "evidence": f"observed {len(counts)}x with 1 read-only action",
-                    "recommendation": f"Mark the sole read-only action in '{st}' safe_auto=True.",
+                    "recommendation": f"Review the sole read-only action in '{st}' before enabling safe_auto.",
                 })
             elif ses == {"write"} and idems and all(idems):
                 if non_poll_branches_by_state.get(st, 0) < 2:
@@ -531,6 +531,12 @@ def analyze_trace(
             "evidence": f"rejected {cnt}x in '{st}'",
             "recommendation": f"Clarify state transition contract so agent does not emit '{act}' in '{st}'.",
         })
+
+    # New kinds require review until explicitly classified as diagnostics.
+    diagnostics = {"add_independent_verify", "require_explicit_decision", "review_decision_gate",
+                   "auto_loop_guard", "compact_output", "guard_invalid_action"}
+    for proposal in proposals:
+        proposal["requires_review"] = proposal["kind"] not in diagnostics
 
     return {
         "events_analyzed": len(events),

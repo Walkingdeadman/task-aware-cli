@@ -63,7 +63,7 @@ Propose → Test & Gate（回归测试 + Token 预算门禁）
 审查后合入下一版
 ```
 
-`learn` 根据已记录的事件和阈值提出建议。[回归工具](docs/REGRESSION.md)只按错误信号选择已审核模板。两者都不直接修改运行策略。扩大自动执行范围或写权限时，由维护者单独审批，在同一批反例上验证后才能启用。
+示例 CLI 的 `learn` 分列只读诊断 `diagnostics`、回归候选 `regression_candidates` 和待审草案 `policy_drafts`。Python 接口仍保留 `proposals`。只有显式传入[已审核模板](docs/REGRESSION.md)才生成候选，预期值不取自失败回复。自动推进和新增恢复规则均标记 `requires_review=true`。任何输出都不会自动改变策略。扩大自动执行范围或写权限前，须单独审批并通过回归验证。
 
 ---
 
