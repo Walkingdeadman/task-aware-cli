@@ -68,7 +68,7 @@ def check_step(command, step, root, timeout, profile=None, context=None):
             return {**result, "error": "INVALID_VIEW"}
         if profile and not conformance.valid_view(view, profile):
             return {**result, "error": "INVALID_CONTRACT"}
-        if profile == "recovery" and context is not None and "pending" in view:
+        if profile == "recovery" and context is not None and "pin" in view:
             if context.setdefault("pin", view["pin"]) != view["pin"]:
                 return {**result, "error": "CHANGED_INTENT"}
         # A JSON number such as 1 must not pass as a boolean true.

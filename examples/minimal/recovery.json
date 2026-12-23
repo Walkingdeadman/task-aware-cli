@@ -1,8 +1,8 @@
 [
   {"id":"normal","steps":[
     {"input":{"op":"submit","params":{"target":"report"}},"expect":{"ed":true,"gv":false},"files":{"accepted.log":"report\n"}},
-    {"input":{"op":"verify"},"expect":{"ok":true,"gv":true},"files":{"export.txt":"report"}},
-    {"input":{"op":"submit","params":{"target":"report"}},"expect":{"err":"TASK_ALREADY_TERMINAL","ed":false},"files":{"accepted.log":"report\n"}}
+    {"input":{"op":"verify"},"expect":{"ok":true,"gv":true},"files":{"accepted.log":"report\n","export.txt":"report"}},
+    {"input":{"op":"submit","params":{"target":"report"}},"expect":{"err":"TASK_ALREADY_TERMINAL","ed":false},"files":{"accepted.log":"report\n","export.txt":"report"}}
   ]},
   {"id":"wrong_target","steps":[
     {"input":{"op":"submit","params":{"target":"other"}},"expect":{"err":"WRONG_TARGET","gv":false},"files":{"accepted.log":null,"export.txt":null}}

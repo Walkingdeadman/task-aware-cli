@@ -58,6 +58,35 @@ class StoreFaultTests(unittest.TestCase):
     def _no_verify(self, task):
         return False, "", {}
 
+    def test_contradictory_or_untyped_verdicts_cannot_be_resumed(self):
+        engine = TaskEngine(self.store, "ready", lambda t: [ActionSpec("send", "", self.fail)],
+                            self._no_verify)
+        engine.create("export", task_id="t")
+        path = self.store._task_path("t")
+        data = json.loads(path.read_bytes())
+        success = dict(done=True, goal_verified=True)
+        for bad in (dict(done="false"), dict(failed=0), dict(goal_verified="false"),
+                    dict(verify_required=0), dict(last_effect_delivered="false"),
+                    dict(done=True), dict(done=True, goal_verified=False), dict(goal_verified=True),
+                    dict(success, pending_action={"action": "send", "id": "p"}),
+                    dict(success, accepted_action={"action": "send", "id": "p"}),
+                    dict(success, verify_required=True), dict(success, failed=True),
+                    dict(success, last_dry_run=True), dict(success, reverify_failed=True),
+                    dict(history=[{"goal_verified": "false"}])):
+            with self.subTest(bad=bad):
+                original = json.dumps(dict(data, **bad)).encode()
+                path.write_bytes(original)
+                with self.assertRaisesRegex(ValueError, "corrupt snapshot"):
+                    engine.resume("t")
+                with self.assertRaisesRegex(ValueError, "corrupt snapshot"):
+                    engine.act("t", "send")
+                self.assertEqual(path.read_bytes(), original)
+        # Older snapshots may only carry the verification flag in the last event.
+        path.write_text(json.dumps(dict(data, done=True, history=[{"goal_verified": True}])))
+        view = engine.resume("t")
+        self.assertTrue(view["ok"] and view["gv"])
+        self.assertFalse(view["ed"])
+
     # ── S02: ENOSPC while persisting pre-write intent ──────────────────────
 
     def test_s02_enospc_on_pending_intent_zero_handler_calls_old_snapshot_intact(self) -> None:

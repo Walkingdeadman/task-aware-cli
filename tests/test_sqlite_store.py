@@ -1,3 +1,4 @@
+import json
 import multiprocessing
 from pathlib import Path
 import sqlite3
@@ -115,6 +116,18 @@ class SQLiteTests(unittest.TestCase):
         self.assertEqual(retry["err"], "PENDING_OUTCOME_UNKNOWN")
         self.assertTrue(self.engine.verify("export")["gv"])
         self.assertEqual((self.root / "accepted.log").read_bytes(), b"report\n")
+
+    def test_invalid_success_in_pending_snapshot_never_reaches_handler(self):
+        data = self.store.load("export").to_dict()
+        data.update(done=True, goal_verified=True, pending_action={"action": "send", "id": "p"})
+        with sqlite3.connect(self.store.path) as db:
+            db.execute("UPDATE snapshots SET body=? WHERE task_id='export'", (json.dumps(data),))
+        db.close()
+        with self.assertRaisesRegex(ValueError, "corrupt snapshot"):
+            self.engine.resume("export")
+        with self.assertRaisesRegex(ValueError, "corrupt snapshot"):
+            self.engine.act("export", "send", {"target": "report"})
+        self.assertFalse((self.root / "accepted.log").exists())
 
     def test_busy_database_cannot_reach_handler(self):
         engine = build_engine(self.root, SQLiteStore(self.store.path, timeout=0.05))

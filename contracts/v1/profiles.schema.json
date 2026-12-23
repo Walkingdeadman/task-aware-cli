@@ -10,8 +10,8 @@
     "readOutput": {
       "type":"object", "required":["gv","reason"],
       "oneOf":[
-        {"properties":{"gv":{"const":true}, "reason":{"const":"verified"}}},
-        {"properties":{"gv":{"const":false}, "reason":{"const":"missing_or_wrong_artifact"}}}
+        {"properties":{"gv":{"const":true}, "ok":{"const":true}, "reason":{"const":"verified"}}},
+        {"properties":{"gv":{"const":false}, "ok":{"const":false}, "reason":{"const":"missing_or_wrong_artifact"}}}
       ]
     },
     "recoveryInput": {
@@ -34,7 +34,9 @@
         "acts":{"type":"array","items":{"type":"string","minLength":1},"uniqueItems":true},
         "dry":{"type":"boolean"}, "fail":{"type":"boolean"},
         "err":{"type":"string","minLength":1},
-        "pending":{"const":"send"}, "pin":{"type":"string","pattern":"\\S"}
+        "pending":{"const":"send"}, "accepted":{"const":"send"},
+        "pin":{"type":"string","pattern":"\\S"},
+        "verify_required":{"type":"boolean"}, "closed":{"type":"boolean"}, "can_close":{"type":"boolean"}
       },
       "allOf":[
         {"if":{"properties":{"ok":{"const":true}}},
@@ -44,8 +46,23 @@
          "then":{"properties":{"ok":{"const":false},"acts":{"maxItems":0}}}},
         {"if":{"required":["dry"],"properties":{"dry":{"const":true}}},
          "then":{"properties":{"ok":{"const":false},"ed":{"const":false}}}},
-        {"if":{"anyOf":[{"required":["pending"]},{"required":["pin"]}]},
-         "then":{"required":["pending","pin"],"properties":{"ok":{"const":false},"ed":{"const":false},"acts":{"maxItems":0}}}}
+        {"if":{"properties":{"ed":{"const":true}}},
+         "then":{"properties":{"acts":{"maxItems":0}}}},
+        {"if":{"required":["pending"]},"then":{"properties":{"ed":{"const":false}}}},
+        {"if":{"anyOf":[{"required":["pending"]},{"required":["accepted"]},{"required":["pin"]}]},
+         "then":{"required":["pin"],"oneOf":[{"required":["pending"]},{"required":["accepted"]}],
+                 "properties":{"verify_required":{"const":false},"fail":{"const":false},
+                               "ok":{"const":false},"acts":{"maxItems":0}}}},
+        {"if":{"required":["verify_required"],"properties":{"verify_required":{"const":true}}},
+         "then":{"properties":{"fail":{"const":false},"ok":{"const":false},"acts":{"maxItems":0}}}},
+        {"if":{"required":["closed"],"properties":{"closed":{"const":true}}},
+         "then":{"required":["accepted"],"properties":{"can_close":{"const":false},"outcome":{"const":"closed_unverified"}}}},
+        {"if":{"required":["can_close"],"properties":{"can_close":{"const":true}}},
+         "then":{"required":["accepted"]}},
+        {"if":{"required":["outcome"],"properties":{"outcome":{"const":"accepted_unverified"}}},
+         "then":{"required":["accepted"]}},
+        {"if":{"required":["outcome"],"properties":{"outcome":{"const":"closed_unverified"}}},
+         "then":{"required":["closed"],"properties":{"closed":{"const":true}}}}
       ]
     }
   }

@@ -439,9 +439,15 @@ class DeployGuardTests(unittest.TestCase):
             self.assertEqual(rs["err"], "REVERIFY_FAILED")
 
             valid[0] = True
+            # A handler's positive reading alone cannot reverse a failed independent check.
+            probe = fresh().act("T10", "recheck")
+            self.assertFalse(probe["gv"] or probe["ok"])
+            self.assertTrue(probe["verify_required"])
+            self.assertTrue(fresh().resume("T10")["verify_required"])
             v2 = fresh().verify("T10")
             self.assertTrue(v2["ok"])
             self.assertTrue(v2["gv"])
+            self.assertNotIn("verify_required", fresh().resume("T10"))
             self.assertEqual(len(writes), 1)
 
     def test_two_state_no_progress_cycle_stops_and_suppresses_auto_advance_proposal(self):

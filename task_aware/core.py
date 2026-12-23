@@ -285,6 +285,29 @@ class TaskStorage(Protocol):
     def read_trace(self) -> List[Dict[str, Any]]: ...
 
 
+def _valid_snapshot_verdict(data: Dict[str, Any]) -> bool:
+    # Check before from_dict or the legacy history fallback can coerce "false" to True.
+    incompatible = ("failed", "last_dry_run", "reverify_failed", "verify_required")
+    if any(type(data.get(key, False)) is not bool for key in incompatible):
+        return False
+    history = data.get("history", [])
+    if not isinstance(history, list) or (history and not isinstance(history[-1], dict)):
+        return False
+    last = history[-1] if history else {}
+    gv = data.get("goal_verified")
+    ed = data.get("last_effect_delivered")
+    if gv is None:
+        gv = last.get("goal_verified", False)
+    if ed is None:
+        ed = last.get("effect_delivered", False)
+    if type(gv) is not bool or type(ed) is not bool or data.get("done", False) is not gv:
+        return False
+    locked = data.get("pending_action") is not None or data.get("accepted_action") is not None
+    if locked and (data.get("verify_required") or data.get("failed")):
+        return False
+    return not gv or not (locked or any(data.get(key) for key in incompatible))
+
+
 def validate_snapshot(data: Any, task_id: str, source: str, *,
                       allow_mismatch: bool = False) -> Optional[Dict[str, Any]]:
     if not isinstance(data, dict):
@@ -297,6 +320,7 @@ def validate_snapshot(data: Any, task_id: str, source: str, *,
     if (
         not _is_valid_state_name(data.get("state"))
         or not isinstance(data.get("goal"), str)
+        or not _valid_snapshot_verdict(data)
         or not isinstance(data.get("settled_writes", []), list)
         or not all(_is_valid_action_id(a) for a in data.get("settled_writes", []))
         or (data.get("pending_action") is not None and not isinstance(data.get("pending_action"), dict))
@@ -891,7 +915,7 @@ class TaskEngine:
             if writing and res.error_code and not res.failed and not res.goal_verified:
                 # In strict mode an ambiguous write error needs reconciliation.
                 res = dataclasses.replace(res, outcome_unknown=True)
-        if ((task.evidence_ttl is not None or task.settled_writes) and res.goal_verified
+        if ((task.evidence_ttl is not None or task.settled_writes or task.reverify_failed) and res.goal_verified
                 and not _is_contradictory_result(res) and _is_valid_state_name(res.new_state)):
             task.verify_required = True
             res = dataclasses.replace(res, goal_verified=False)

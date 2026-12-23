@@ -19,4 +19,17 @@ Replace everything after `--` with your own executable. Exit 0 means all cases p
 
 Use [the schema](profiles.schema.json) at `#/$defs/readInput`, `readOutput`, `recoveryInput` or `recoveryOutput`. The evaluator checks typed views plus expected fields, exit codes and exact file bytes. See [base cases](../../examples/minimal/), [additional reads](extra-read.json) and [additional writes](extra-recovery.json). The export vocabulary belongs to this fixture. Adapt your CLI at the boundary or supply [domain-specific cases](../../docs/EVALUATION.md). Passing one profile makes no claim about other profiles, crash durability under power loss, or concurrent writers.
 
+### Reading a verdict
+
+Both profiles require `ok` to match `gv` when present. The single-export profile has only one write and no diagnostic actions. Its successful steps check both the exported bytes and the single acceptance record.
+
+| Export view | What the caller can infer |
+| --- | --- |
+| `pending` or `accepted` | Keep the same `pin`. No more sends. Only an accepted export may be closed without verification. |
+| `verify_required=true` | No pending or accepted intent in the view. Wait for independent verification. |
+| `closed=true` | Tracking ended without success. No further actions, even if evidence arrives later. |
+| `ed=false, gv=true` | The request has no delivery confirmation, but the goal was verified. This also covers a rejected retry after success. |
+
+The general engine may still offer read-only diagnostics while writes are locked. Custom suites check only the assertions they specify. Use `--conformance` to apply the profile rules.
+
 `make ports` requires Python, Node 22+, Go 1.18+ and recent Rust/Cargo with the locked serde_json dependencies cached or downloadable. Build products go to a temporary directory. The Python checks need only the standard library.
