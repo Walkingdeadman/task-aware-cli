@@ -1,53 +1,35 @@
 ---
 name: task-aware-cli
-description: Optimize an existing repeated CLI or agent workflow with offline before-and-after checks. Use for costly repeated tool calls, resumable tasks, lost receipts or false success. Choose the smallest safe implementation.
+description: Reduce repeated CLI reads and tool output. Add recovery only for tasks that need it. Compare the change with the current workflow on matched offline cases.
 ---
 
-# Optimize one repeated task
+# Optimize one repeated step
 
-Work in the user's target project and preserve its language and authorization boundaries.
-Use the reference commands below from the Task-Aware CLI checkout. If only this skill is
-available, apply the workflow in the target project using its own test runner.
+Use the target project's tools, language and permissions. No checkout or installation required.
+Reuse an existing short command when it already meets the goal.
 
-## Define acceptance before editing
+1. Find one frequent sequence of reads or calculations with no intervening decision.
+   Record the original calls, evidence of success and stop conditions.
+2. Preserve the existing interface. Add a read-only helper or optional short view.
+   Verify the actual target before trimming. Keep the reason and an evidence reference
+   when they affect the next action. Return only a verdict if all failures mean stop.
+3. Replay matched success, false success and safe stop cases by ID. Reject missing
+   evidence, unsafe changes or regressions. Count round trips and response bytes,
+   including detail lookups. Report measured model usage separately from setup cost.
+4. Stop when sufficient. If the change does not pay, keep the original. Otherwise leave
+   a test and one line in the project's existing instructions giving the trigger,
+   command, stop rule and detail lookup. Next time start with that command.
 
-Name the observable result, the source that proves it, and when to stop.
-Capture the current path on offline inputs with stable IDs. Include a success,
-a misleading success signal and a valid stop. Add interruption cases for work
-that crosses a process boundary. Replace external writes with a local receiver
-whose records the test can inspect independently.
+## Open one example only if needed
 
-## Choose a starting point
+- L0 · One check. See `examples/minimal/inspect_job.py` and its optional `--verdict-only`.
+- L1 · Recovery. Reuse the L0 verifier in `examples/minimal/export_job.py`.
+  Save intent before writing. On restart recheck scope and fresh downstream evidence.
+  Never replay an unknown or accepted write. Test lost replies and duplicate requests
+  with a local receiver. Keep previews separate and bound I/O time.
+- L2 · Branches. See `examples/deploy_guard/task_cli.py`. Derive legal actions from
+  fresh observations. Automate authorized deterministic reads. Stop for ambiguity
+  or approval. Keep delivery (`ed`) separate from verified completion (`gv`).
 
-Run `python3 -m examples.minimal.compare` for the reference comparison.
-Read only the example matching the missing capability.
-
-- **L0** · Already have a job ID? Aggregate reads, verify artifact identity and
-  return the fields needed for the next decision. Start at `examples/minimal/inspect_job.py`.
-  Finish here if this meets the acceptance criteria.
-- **L1** · Could a retry duplicate a write? See `examples/minimal/export_job.py`.
-  Persist intent before sending. On restart, reconcile with the receiver first.
-  Block repeats while the outcome is unknown or accepted. Only authoritative
-  nonacceptance can reopen a write. Test a lost acknowledgement across processes.
-- **L2** · For multiple checkpoints or branches, see `examples/deploy_guard/task_cli.py`.
-  Return current facts and legal actions. Automate safe deterministic steps
-  and leave ambiguity, authorization and destructive choices explicit.
-
-Keep previews separate from execution. Bound I/O time, recheck scope and freshness
-before writing, and distinguish confirmed delivery (`ed`) from verified completion
-(`gv`). A successful process exit alone proves neither.
-
-For other languages, run the matching profile in `contracts/v1/README.md`.
-For recurring failures, map signals to reviewed cases in `docs/REGRESSION.en.md`.
-Do not infer the expected answer from the failed response.
-
-## Report the trade-off
-
-Compare the original, a one-shot aggregate and any justified stateful version by ID.
-Check missing cases, regressions, unsafe approvals and duplicate writes before costs.
-Separate external calls, response bytes and actual model usage. If changing models
-or answer formats, select on one set and evaluate on fresh cases. See
-`python3 -m examples.minimal.routing --details` for a recorded replay.
-
-Deliver the smallest working change, reproduction command, paired results, remaining
-limits and a regression case. If no change earns its cost, explain the evidence.
+In this checkout, `python3 -m examples.minimal.compare` runs the offline demo.
+Record new failures as regression cases before revising behavior.

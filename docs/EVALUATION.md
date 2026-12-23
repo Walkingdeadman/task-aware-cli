@@ -16,6 +16,18 @@
 
 按紧凑 JSON 计量，排除换行、请求、工具定义和最终实验报告。第三行只是第二行的字段裁剪。只有调用者仅需通过或停止时才这样裁剪，后续分支依赖原因时仍要保留。这里没有测 Token、模型正确率或执行耗时。
 
+用同一份输入试试短输出。以下例子里，作业已结束，但产物不匹配。
+
+```bash
+job='{"phase":"complete","requested":"report","artifact":"other"}'
+printf '%s\n' "$job" | python3 -m examples.minimal.inspect_job --verdict-only
+printf '%s\n' "$job" | python3 -m examples.minimal.inspect_job
+```
+
+第一条返回 `{"gv":false}`，第二条额外返回原因。只有 `gv=true` 才通过。默认接口仍满足 v1 只读契约，短输出只供明确接受单字段的调用方使用。若每次失败都需要详情，把追加查询也算进成本。必要时直接保留原因。
+
+下一步只在需要中断恢复时进行。[导出命令](../examples/minimal/export_job.py)复用同一个 `inspect_job` 函数，额外核对意图、收据和文件。把复用命令和停止条件留给下一次任务即可。
+
 恢复部分在独立临时目录中运行 [recovery.json](../examples/minimal/recovery.json) 的 3 个用例。`lost_ack_exits` 应为 `[7, 0, 0, 0]`，依次对应受理后进程退出、恢复、拒绝重发和读回核验。第三步命令正常完成，业务层拒绝了写入。验收器还要核对接收记录始终只有一行、产物匹配。恢复次数与只读调用数分开统计。
 
 ## 单独查看每步结果

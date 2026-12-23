@@ -5,9 +5,26 @@ import sys
 import unittest
 
 from examples.minimal.compare import compare_reads, stepwise
+from task_aware.conformance import cases
 
 
 class MinimalComparisonTests(unittest.TestCase):
+    def test_verdict_only_keeps_the_same_decision_and_default_cli(self):
+        command = [sys.executable, "-B", "-m", "examples.minimal.inspect_job"]
+
+        def invoke(job, *args):
+            return subprocess.run([*command, *args], input=json.dumps(job).encode(),
+                                  cwd=Path(__file__).resolve().parents[1],
+                                  capture_output=True, check=True, timeout=5).stdout
+
+        for case in cases("read"):
+            for i, step in enumerate(case["steps"]):
+                with self.subTest(case=case["id"], step=i):
+                    self.assertEqual(json.loads(invoke(step["input"])), step["expect"])
+                    short = invoke(step["input"], "--verdict-only")
+                    expected = b'{"gv":true}' if step["expect"]["gv"] else b'{"gv":false}'
+                    self.assertEqual(short.splitlines(), [expected])
+
     def test_one_command_includes_real_restart(self):
         result = subprocess.run([sys.executable, "-B", "-m", "examples.minimal.compare"],
                                 cwd=Path(__file__).resolve().parents[1],

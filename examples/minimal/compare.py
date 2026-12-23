@@ -5,7 +5,7 @@ import sys
 
 from task_aware.core import utf8_bytes
 from task_aware.evaluate import evaluate, validate
-from .inspect_job import inspect_job
+from .inspect_job import inspect_job, verdict_only
 
 
 def stepwise(job):
@@ -34,7 +34,7 @@ def compare_reads(cases):
             calls += len(replies)
             counts["stepwise"] += sum(map(utf8_bytes, replies))
             counts["aggregate"] += utf8_bytes(after)
-            counts["verdict_only"] += utf8_bytes({"gv": after["gv"]})
+            counts["verdict_only"] += utf8_bytes(verdict_only(after))
             if before["gv"] is after["gv"] is expected["gv"] and before == after and all(
                 k in after and after[k] == v for k, v in expected.items()
             ):

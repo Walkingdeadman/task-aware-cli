@@ -1,6 +1,6 @@
 # Task-Aware CLI
 
-> Let code execute repeatable steps. Add state when a task needs recovery. Check the outcome independently.
+> Combine one repeated read. Return only what changes the next decision. Reuse the command next time. Add state only for recovery.
 
 ## Start here
 

@@ -1,8 +1,9 @@
 # Task-Aware CLI
 
-Start with `python3 -m examples.minimal.compare` from the repository root.
-It checks six read decisions and three recovery cases offline. For an external
-project, use [the short workflow](skills/task-aware-cli/SKILL.md).
+For another project, follow [the short workflow](skills/task-aware-cli/SKILL.md).
+Start with one repetitive read and leave a reusable command. Stop when that suffices.
+For this repository, run `python3 -m examples.minimal.compare` from the root.
+It checks six read decisions and three recovery cases offline.
 
 ## Choose the smallest sufficient example
 
