@@ -23,10 +23,13 @@ python3 -m examples.deploy_guard.task_cli create --scenario clean_deploy --dry-r
 |---|---|
 | 未知 | 保留 pending。允许显式只读动作取样，只合并成功返回的 facts，忽略状态转换和自报成功。禁止重放写入 |
 | 已受理，目标尚不能验证 | 调用 `resolve_pending(tid, pin, delivered=True, evidence=ref)`，得到 `accepted`、`ed=true` 和 `gv=false`。读探测和独立验证仍可用，写入继续锁定 |
+| 中间步骤已生效，需继续或回滚 | 可信适配器调用 `resolve_pending(tid, pin, delivered=True, evidence=ref, next_state="rollback_needed")`。返回 `step_settled`，只列出候选，不触发动作 |
 | 明确从未受理 | 用相同接口传 `delivered=False`，等效于 `reconcile_pending(..., not_accepted=True, evidence=ref)`，重新计算候选 |
 | 目标已经独立确认 | 直接 `verify(tid)`。验证器可以从 `task.pending_action or task.accepted_action` 取意图，核对主体、目标和收据 |
 
 仅由可信适配器执行对账。传入经核实、可公开记录的证据引用，勿把任意模型文本当作下游证明。ID 不符或证据为空均拒绝。查询无记录可能源于索引延迟，不足以证明从未受理。
+
+可在未决时直接指定 `next_state`，也可先确认受理，再凭同一 `pin` 和新证据继续。后继状态必须不同且有合法动作。各阶段的写入需使用不同动作 ID，已确认的写入在重启后仍禁止重放。回滚仍需显式授权，最终成功须经 `verify` 独立确认。见[分阶段恢复测试](../tests/test_resolution.py)。
 
 ### 已受理，无法继续核验
 
@@ -45,7 +48,7 @@ assert view["closed"] and view["ed"] and not view["gv"] and not view["ok"]
 ## 判定准确率
 
 - 紧凑响应 `ok` 等同于任务的 `done`。宿主命令执行成功请另用 `exec_ok`。写入前必须在处理器中复查目标身份、最新授权和观测，条件不符应停止并返回错误码。
-- `success_rate` 统计流程宣称成功的比例，`verify_rate` 统计独立核实的正例占全部场景的比例。对外同时给出 **verification_accuracy**、误放行和意外写入次数。准确率计入正确拦截的负例。
+- `success_rate` 统计流程宣称成功的比例，`verify_rate` 统计独立核实的正例占全部场景的比例。对外同时给出 **verification_accuracy**、误放行和意外写入次数。准确率计入正确拦截的负例。`unexpected_writes` 按发生意外写入的负例数填写，同一负例内多次写入只计一例。
 - `verified` 应排除假成功，`false_positives` 按场景计数。正确正例数不超过预期正例数，总正确数不超过场景数减假成功数，避免重复扣除。汇总计数不能还原重叠事件，发布前应逐例配对。
 - `approx_tokens` 对中文请传原文。整数入口只按以 ASCII 为主的字节估算。实际模型花费须使用真实用量。
 

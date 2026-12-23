@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
+from zoneinfo import ZoneInfoNotFoundError
 
 from examples.transfer_suite import (
+    _classify_local_time,
     run_all,
     run_x01_order_currency,
     run_x02_email_retry,
@@ -59,6 +62,19 @@ class CrossDomainTransferTests(unittest.TestCase):
         self.assertTrue(res["variants"]["explicit_offset_est"]["gv"])
         self.assertEqual(res["variants"]["explicit_offset_est"]["when_utc"], "2026-11-01T06:30:00+00:00")
         self.assertTrue(res["variants"]["valid_unambiguous"]["gv"])
+
+    @patch("examples.transfer_suite.ZoneInfo", side_effect=ZoneInfoNotFoundError)
+    def test_x03_without_a_timezone_database(self, _lookup):
+        self.assertTrue(run_x03_dst_calendar()["passed"])
+        zone = "America/New_York"
+        for local, utc in (("03-08T01:59", "03-08T06:59"), ("03-08T03:00", "03-08T07:00"),
+                           ("11-01T01:00-04:00", "11-01T05:00"), ("11-01T02:00", "11-01T07:00")):
+            self.assertEqual(_classify_local_time("2026-" + local, zone)[:2],
+                             ("2026-" + utc + ":00+00:00", None))
+        self.assertEqual(_classify_local_time("2026-03-08T02:00-05:00", zone)[1], "OFFSET_MISMATCH")
+        for local, name in (("2025-10-01", zone), ("2026-10-01", "Unknown/Zone")):
+            with self.assertRaises(ZoneInfoNotFoundError):
+                _classify_local_time(local, name)
 
     def test_x04_csv_semantic_mapping_and_ambiguity_rejection(self) -> None:
         res = run_x04_csv_import()

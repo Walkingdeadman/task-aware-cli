@@ -180,6 +180,8 @@ class TaskState:
     evidence_since: float = 0
     evidence_ttl: Optional[float] = None
     verify_required: bool = False
+    # Reconciled steps must not be replayed, even after history trimming.
+    settled_writes: List[str] = field(default_factory=list)
     # Per-response cost, deliberately excluded from snapshots.
     frame_usage: List[Dict[str, Any]] = field(default_factory=list, init=False)
 
@@ -239,6 +241,7 @@ class TaskState:
             "evidence_since": self.evidence_since,
             "evidence_ttl": self.evidence_ttl,
             "verify_required": self.verify_required,
+            **({"settled_writes": self.settled_writes} if self.settled_writes else {}),
             "request_hash": self.request_hash,
         }
 
@@ -269,6 +272,7 @@ class TaskState:
             evidence_since=data.get("evidence_since", 0),
             evidence_ttl=data.get("evidence_ttl"),
             verify_required=data.get("verify_required", False),
+            settled_writes=data.get("settled_writes", []),
             request_hash=data.get("request_hash"),
         )
 
@@ -293,6 +297,8 @@ def validate_snapshot(data: Any, task_id: str, source: str, *,
     if (
         not _is_valid_state_name(data.get("state"))
         or not isinstance(data.get("goal"), str)
+        or not isinstance(data.get("settled_writes", []), list)
+        or not all(_is_valid_action_id(a) for a in data.get("settled_writes", []))
         or (data.get("pending_action") is not None and not isinstance(data.get("pending_action"), dict))
         or (data.get("accepted_action") is not None and
             (not isinstance(data["accepted_action"], dict) or data.get("pending_action") is not None))
@@ -497,6 +503,8 @@ class TaskEngine:
             seen.add(s.id)
         if task.reverify_failed or task.write_locked:
             return [s for s in specs if s.side_effect == "read"], None
+        if task.settled_writes:
+            specs = [s for s in specs if s.side_effect == "read" or s.id not in task.settled_writes]
         return specs, None
 
     def _available_specs(self, task: TaskState) -> List[ActionSpec]:
@@ -866,9 +874,10 @@ class TaskEngine:
             if writing and res.error_code and not res.failed and not res.goal_verified:
                 # In strict mode an ambiguous write error needs reconciliation.
                 res = dataclasses.replace(res, outcome_unknown=True)
-            if res.goal_verified and not _is_contradictory_result(res) and _is_valid_state_name(res.new_state):
-                task.verify_required = True
-                res = dataclasses.replace(res, goal_verified=False)
+        if ((task.evidence_ttl is not None or task.settled_writes) and res.goal_verified
+                and not _is_contradictory_result(res) and _is_valid_state_name(res.new_state)):
+            task.verify_required = True
+            res = dataclasses.replace(res, goal_verified=False)
         if res.dry_run:
             # An unexpected preview must not persist changes made by the handler.
             if writing:
@@ -1556,18 +1565,22 @@ class TaskEngine:
         return self._resolve_pending(task_id, intent_id, False, evidence if not_accepted else "")
 
     def resolve_pending(self, task_id: str, intent_id: str, *, delivered: bool,
-                        evidence: str) -> Dict[str, Any]:
-        """Record a trusted downstream decision. Delivery alone never proves the goal."""
+                        evidence: str, next_state: Optional[str] = None) -> Dict[str, Any]:
+        """Confirm delivery alone, or settle a proven step into a distinct adapter state."""
         if not isinstance(delivered, bool):
             raise TypeError("delivered must be a boolean")
-        return self._resolve_pending(task_id, intent_id, delivered, evidence)
+        return self._resolve_pending(task_id, intent_id, delivered, evidence, next_state)
 
     def _resolve_pending(self, task_id: str, intent_id: str, delivered: bool,
-                         evidence: str) -> Dict[str, Any]:
+                         evidence: str, next_state: Optional[str] = None) -> Dict[str, Any]:
         task = self.store.load(task_id)
-        if task.closed:
+        settling = next_state is not None
+        if task.closed or (settling and task.terminal):
             return self._reject_request(task, "reconcile_pending")
         pending = task.pending_action
+        if settling and task.can_close:
+            # A receipt may arrive before the evidence needed to choose a successor.
+            pending = task.accepted_action
         if pending is None:
             extra = self._err_extra("NO_PENDING_ACTION", "no pending write to reconcile")
             extra.update(self._delivery_flags(task, rejected=True))
@@ -1611,9 +1624,20 @@ class TaskEngine:
             return view
 
         cleared_action = pending.get("action")
+        previous = task
         outcome = "accepted_unverified" if delivered else "not_accepted"
+        if settling:
+            if (not delivered or not _is_valid_action_id(next_state) or next_state == task.state
+                    or pending.get("from_state") != task.state or not _is_valid_action_id(cleared_action)):
+                return self._reject_request(task, "resolve_pending", "INVALID_NEXT_STATE",
+                                            "settlement needs a delivered step and a distinct successor")
+            # Validate a disposable candidate before releasing the durable intent.
+            task = copy.deepcopy(task)
+            task.state = next_state
+            task.settled_writes.append(cleared_action)
+            outcome = "step_settled"
         task.pending_action = None
-        task.accepted_action = {**pending, "outcome": outcome} if delivered else None
+        task.accepted_action = {**pending, "outcome": outcome} if delivered and not settling else None
         task.last_effect_delivered = delivered
         task.goal_verified = False
         task.done = False
@@ -1621,7 +1645,7 @@ class TaskEngine:
         task.last_dry_run = False
         task.history.append({
             "step": task.attempts,
-            "from": task.state,
+            "from": previous.state,
             "action": cleared_action,
             "to": task.state,
             "auto": False,
@@ -1630,7 +1654,7 @@ class TaskEngine:
             "effect_delivered": delivered,
             "goal_verified": False,
             "failed": False,
-            "progressed": False,
+            "progressed": settling,
             "reconciled": outcome,
             "outcome": outcome,
             "intent_id": intent_id,
@@ -1638,10 +1662,15 @@ class TaskEngine:
         })
         if self.history_limit is not None:
             del task.history[:-self.history_limit]
+        inspected = self._inspect_specs(task) if settling else None
+        if inspected is not None and (inspected[1] or not inspected[0]):
+            return self._reject_request(previous, "resolve_pending", "INVALID_NEXT_STATE",
+                                        "successor needs a legal action distinct from the settled write")
         self.store.save(task)
-        view = self._view(task, extra={"outcome": outcome})
+        view = self._view(task, extra={"outcome": outcome}, _inspected=inspected)
         self.store.log_trace({
             "op": "reconcile_pending",
+            **({"from": previous.state, "to": task.state} if settling else {}),
             "task_id": task_id,
             "state": task.state,
             "action": cleared_action,

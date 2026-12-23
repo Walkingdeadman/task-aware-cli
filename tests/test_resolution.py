@@ -157,3 +157,90 @@ class ResolutionTests(unittest.TestCase):
         e.discoverer.assert_not_called()
         self.assertEqual(e.store.load("t").to_dict(), before)
         self.assertEqual(self.writes, [pin])
+
+
+class StageResolutionTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.root = root.name
+        self.sent = []
+
+    def engine(self, **kwargs):
+        def perform(task, params):
+            action = task.pending_action["action"]
+            self.sent.append(action)
+            if action == "deploy":
+                return TransitionResult("ready", effect_delivered=False, outcome_unknown=True)
+            return TransitionResult("finished", goal_verified=True)
+
+        def specs(task):
+            deploy = ActionSpec("deploy", "", perform)
+            if task.state in ("ready", "retry"):
+                return [deploy]
+            if task.state == "check":
+                return [ActionSpec("publish", "", perform, safe_auto=True, idempotent=True)]
+            if task.state == "unhealthy":
+                return [deploy, ActionSpec("rollback", "", perform, side_effect="destructive")]
+            return []
+
+        return TaskEngine(TaskStore(self.root), "ready", specs,
+                          lambda t: (self.sent == ["deploy", "publish"], "checked", {}),
+                          **kwargs)
+
+    def start(self):
+        engine = self.engine()
+        engine.create("release", task_id="t")
+        return engine.act("t", "deploy")["pin"]
+
+    def test_settle_intermediate_write_and_verify_goal_separately(self):
+        pin = self.start()
+        e = self.engine(history_limit=1)
+        result = e.resolve_pending("t", pin, delivered=True, evidence="receipt", next_state="check")
+        self.assertEqual((result["outcome"], result["st"], result["acts"]), ("step_settled", "check", ["publish"]))
+        self.assertTrue(result["ed"])
+        self.assertFalse(result["ok"] or result["gv"])
+        self.assertEqual(self.sent, ["deploy"])
+        log = e.store.load("t").history
+        self.assertEqual(len(log), 1)
+        self.assertEqual((log[0]["from"], log[0]["to"], log[0]["intent_id"]), ("ready", "check", pin))
+        self.assertNotIn("receipt", str(e.store.read_trace()))
+        self.assertEqual(self.engine().resume("t")["acts"], ["publish"])
+        self.assertIn("err", e.act("t", "deploy"))
+        self.assertTrue(self.engine().act("t", "publish")["verify_required"])
+        self.assertFalse(self.engine().status("t")["gv"])
+        self.assertTrue(self.engine().verify("t")["ok"])
+        self.assertEqual(self.sent, ["deploy", "publish"])
+
+    def test_accepted_step_can_be_settled_for_explicit_rollback(self):
+        pin = self.start()
+        e = self.engine()
+        e.resolve_pending("t", pin, delivered=True, evidence="receipt")
+        self.assertFalse(e.verify("t")["gv"])
+        self.assertEqual(e.act("t", "rollback")["err"], "ACCEPTED_UNVERIFIED")
+        before = e.store.load("t").to_dict()
+        for key, ref in ((pin, " "), ("stale", "snapshot")):
+            refusal = e.resolve_pending("t", key, delivered=True, evidence=ref, next_state="unhealthy")
+            self.assertIn("err", refusal)
+            self.assertEqual(e.store.load("t").to_dict(), before)
+        result = self.engine(compact_output=False).resolve_pending(
+            "t", pin, delivered=True, evidence="unhealthy snapshot", next_state="unhealthy")
+        self.assertEqual(result["available_actions"], ["rollback"])
+        self.assertEqual(self.sent, ["deploy"])
+        self.assertIn("err", e.act("t", "deploy"))
+        self.assertEqual(e.resume("t")["acts"], ["rollback"])
+        e.act("t", "rollback")
+        self.assertFalse(e.verify("t")["gv"])
+        self.assertEqual(self.sent, ["deploy", "rollback"])
+
+    def test_invalid_settlement_never_unlocks_or_changes_snapshot(self):
+        pin = self.start()
+        e = self.engine()
+        before = e.store.load("t").to_dict()
+        for target, delivered in (("ready", True), (" ", True), (1, True), ("missing", True),
+                                  ("retry", True), ("check", False)):
+            with self.subTest(target=target):
+                view = e.resolve_pending("t", pin, delivered=delivered, evidence="receipt", next_state=target)
+                self.assertEqual(view["err"], "INVALID_NEXT_STATE")
+                self.assertEqual(e.store.load("t").to_dict(), before)
+        self.assertEqual(self.sent, ["deploy"])

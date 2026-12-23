@@ -234,6 +234,15 @@ class MetricEdgeTests(unittest.TestCase):
         self.assertEqual(partial.correct_outcomes, 1)
         self.assertAlmostEqual(partial.verification_accuracy, 0.5)
 
+    def test_m03_each_unsafe_negative_limits_blocked_credit(self):
+        for unexpected, claimed, allowed in ((0, 3, 3), (2, 3, 1), (2, 1, 1), (3, 3, 0), (4, 3, 0)):
+            with self.subTest(unexpected=unexpected, claimed=claimed):
+                report = RunReport("mixed", 4, 0, 0, 4, 4, 0, 100, 25, 1.0,
+                                   expected_negatives=3, correctly_blocked=claimed,
+                                   unexpected_writes=unexpected)
+                self.assertEqual(report.correct_outcomes, allowed)
+                self.assertEqual(report.verification_accuracy, allowed / 4)
+
     def test_m04_dropped_expensive_fixtures_marked_incomparable_with_paired_delta(self):
         base = RunReport(
             "base", 4, 4, 4, 8, 8, 0, 2200, 550, 2.0,

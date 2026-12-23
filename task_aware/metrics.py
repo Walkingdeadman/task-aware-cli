@@ -143,7 +143,7 @@ class RunReport:
     # from true verification regressions.
     expected_negatives: int = 0
     correctly_blocked: int = 0
-    unexpected_writes: int = 0
+    unexpected_writes: int = 0  # Negative scenarios with one or more unexpected writes.
     notes: List[str] = field(default_factory=list)
     # Stable fixture ID -> independently checked correct outcome (including safe stops).
     fixture_results: Dict[str, bool] = field(default_factory=dict)
@@ -222,7 +222,7 @@ class RunReport:
         # verified normally excludes false claims. Bound overlapping counters
         # without penalizing a false positive twice when already excluded.
         positives = min(self.verified, self.scenarios - self.expected_negatives)
-        blocked = min(self.correctly_blocked, max(0, self.expected_negatives - int(self.unexpected_writes > 0)))
+        blocked = min(self.correctly_blocked, max(0, self.expected_negatives - self.unexpected_writes))
         return min(positives + blocked, self.scenarios - self.false_positives)
 
     @property
