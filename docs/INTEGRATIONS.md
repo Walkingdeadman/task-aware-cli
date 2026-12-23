@@ -4,6 +4,8 @@
 
 按需要选一项。已有任务只需读一次时，先试[单次核验](../examples/minimal/inspect_job.py)。所有示例从仓库根目录运行。
 
+使用 Python 3.10+。直接运行 `make check` 无需安装。其他项目需要导入 `task_aware` 时，可在虚拟环境中运行 `python3 -m pip install -e .`。构建工具单独安装，核心没有第三方运行依赖。安装包包含 v1 验收数据，示例程序和实验留在源码仓库。
+
 | 需要 | 可复核的入口 |
 | --- | --- |
 | 工具用其他语言实现 | [同一份契约](../contracts/v1/README.md)和 [JSON Schema](../contracts/v1/profiles.schema.json)。`make ports` 验收四种语言的读取和两种语言的恢复 |
@@ -37,7 +39,7 @@ printf '%s\n' '{"op":"verify"}' | python3 -m examples.minimal.runner --root "$ro
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements-mcp.txt
+.venv/bin/python -m pip install -e '.[mcp]'
 .venv/bin/python -m examples.minimal.mcp_check
 ```
 

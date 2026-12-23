@@ -1,0 +1,24 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "task-aware-cli"
+version = "0.1.0.dev0"
+description = "Recoverable CLI tasks and offline contract checks for agents"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = []
+
+[project.optional-dependencies]
+mcp = ["mcp==1.30.0"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["task_aware"]
+
+# Reuse the checkout fixtures without shipping the examples or experiments.
+[tool.hatch.build.targets.wheel.force-include]
+"examples/minimal/read.json" = "task_aware/_cases/read.json"
+"examples/minimal/recovery.json" = "task_aware/_cases/recovery.json"
+"contracts/v1/extra-read.json" = "task_aware/_cases/extra-read.json"
+"contracts/v1/extra-recovery.json" = "task_aware/_cases/extra-recovery.json"

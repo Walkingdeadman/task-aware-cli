@@ -4,6 +4,8 @@
 
 Pick the smallest tool that meets the task. For one read, start with [a single check](../examples/minimal/inspect_job.py). Run the commands below from the repository root.
 
+Use Python 3.10+. Run `make check` directly without installing anything. To import `task_aware` from another project, run `python3 -m pip install -e .` inside a virtual environment. Build tools are separate. The core has no third-party runtime dependencies. Wheels include the v1 fixtures. Examples and experiments stay in the checkout.
+
 | Need | Entry point |
 | --- | --- |
 | Port a JSON CLI | [Run the v1 profiles](../contracts/v1/README.md) with `make ports`. Check reads in four languages and recovery in two. |
@@ -50,7 +52,7 @@ The runner uses only the standard library. Install the [MCP Python SDK v1](https
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements-mcp.txt
+.venv/bin/python -m pip install -e '.[mcp]'
 .venv/bin/python -m examples.minimal.mcp_check
 ```
 

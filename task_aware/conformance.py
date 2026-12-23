@@ -1,4 +1,4 @@
-"""Repository-local v1 profiles. Keep arbitrary offline commands out of fixture data."""
+"""Bundled v1 profiles. Keep arbitrary offline commands out of fixture data."""
 import json
 from pathlib import Path
 
@@ -8,9 +8,15 @@ PROFILES = ("read", "recovery")
 def cases(profile):
     if profile not in PROFILES:
         raise ValueError("choose a v1 profile: read or recovery")
-    root = Path(__file__).resolve().parents[1]
-    base = root / "examples" / "minimal" / (profile + ".json")
-    more = root / "contracts" / "v1" / ("extra-" + profile + ".json")
+    package = Path(__file__).resolve().parent
+    bundled = package / "_cases"
+    if bundled.is_dir():
+        base = more = bundled
+    else:
+        base = package.parent / "examples" / "minimal"
+        more = package.parent / "contracts" / "v1"
+    base = base / (profile + ".json")
+    more = more / ("extra-" + profile + ".json")
     result = json.loads(base.read_text(encoding="utf-8")) + json.loads(more.read_text(encoding="utf-8"))
     if profile == "read":
         for case in result:
