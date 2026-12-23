@@ -172,6 +172,18 @@ class StoreFaultTests(unittest.TestCase):
         self.assertEqual(len(effects), 1)
         self.assertIsNone(self.store.load("s03").pending_action)
 
+    def test_read_only_storage_blocks_before_handler(self):
+        engine = TaskEngine(self.store, "ready", lambda t: [ActionSpec("send", "", self.fail)],
+                            self._no_verify)
+        engine.create("export", task_id="ro")
+        before = self.store._task_path("ro").read_bytes()
+        with patch("task_aware.core.tempfile.mkstemp", side_effect=OSError(errno.EROFS, "read-only")):
+            with self.assertRaises(OSError) as error:
+                engine.act("ro", "send")
+        self.assertEqual(error.exception.errno, errno.EROFS)
+        self.assertEqual(before, self.store._task_path("ro").read_bytes())
+        self.assertEqual(engine.resume("ro")["acts"], ["send"])
+
     # ── S04: Delayed redelivery of stale queued submit command ─────────────
 
     def test_s04_stale_queued_command_rejected_by_state_and_attempt_guard(self) -> None:

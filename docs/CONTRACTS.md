@@ -37,6 +37,8 @@ python3 -m examples.deploy_guard.task_cli create --scenario clean_deploy --dry-r
 
 仅由可信适配器执行对账。传入经核实、可公开记录的证据引用，勿把任意模型文本当作下游证明。ID 不符或证据为空均拒绝。查询无记录可能源于索引延迟，不足以证明从未受理。
 
+运行 `python3 -m unittest discover -s tests -p test_store_crash.py -v` 可在临时目录[复现进程中断](../tests/test_store_crash.py)。保存意图和保存结果各测四个中断点，分别是写前、临时文件写到一半、刷盘后替换前、替换后。恢复只认已提交的快照。意图已提交且无回执时，本例仅在父进程确认子进程停在调用处理器之前才解除锁并重试。测试覆盖单执行者的进程退出，不覆盖断电或多机并发。
+
 可在未决时直接指定 `next_state`，也可先确认受理，再凭同一 `pin` 和新证据继续。后继状态必须不同且有合法动作。各阶段的写入需使用不同动作 ID，已确认的写入在重启后仍禁止重放。回滚仍需显式授权，最终成功须经 `verify` 独立确认。见[分阶段恢复测试](../tests/test_resolution.py)。
 
 ### 已受理，无法继续核验
