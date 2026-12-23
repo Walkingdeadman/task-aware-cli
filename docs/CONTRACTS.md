@@ -6,6 +6,8 @@
 
 日志末尾因中断缺少换行时，下一个事件另起一行。`read_trace()` 按行解码，坏记录计入 `last_skipped_trace_lines`。恢复以快照为准。多进程需另加互斥与版本检查。
 
+初始状态、转换目标、`expected_state` 和 `next_state` 统一拒绝空名称、首尾空白以及制表符、换行等控制符。升级前请检查旧快照中的状态名。
+
 ## 预演
 
 - `create(..., dry_run=True)` 在临时副本上跟随唯一、安全且允许自动推进的只读步骤。响应的 `plan` 列出已探测步骤，`acts` 给出停点候选。不会调用写处理器或写预演，不保存任务或日志。已有 ID 会被拒绝。
@@ -26,6 +28,8 @@ python3 -m examples.deploy_guard.task_cli create --scenario clean_deploy --dry-r
 | 中间步骤已生效，需继续或回滚 | 可信适配器调用 `resolve_pending(tid, pin, delivered=True, evidence=ref, next_state="rollback_needed")`。返回 `step_settled`，只列出候选，不触发动作 |
 | 明确从未受理 | 用相同接口传 `delivered=False`，等效于 `reconcile_pending(..., not_accepted=True, evidence=ref)`，重新计算候选 |
 | 目标已经独立确认 | 直接 `verify(tid)`。验证器可以从 `task.pending_action or task.accepted_action` 取意图，核对主体、目标和收据 |
+
+写入锁定期间，失败的只读诊断返回 `ed=false`，不合并部分事实。`status` 和 `resume` 保留原写入的送达结论。`learn` 按状态、诊断动作和错误码统计重复失败，预演单独计数。
 
 仅由可信适配器执行对账。传入经核实、可公开记录的证据引用，勿把任意模型文本当作下游证明。ID 不符或证据为空均拒绝。查询无记录可能源于索引延迟，不足以证明从未受理。
 
@@ -82,7 +86,7 @@ assert view["closed"] and view["ed"] and not view["gv"] and not view["ok"]
 
 `python3 -m examples.deploy_guard.interactions` 比较相同的 16 次引擎调用。5 个模拟场景下，对外返回 16 → 8 次，输出 3,536 → 2,607 字节。该实验包含 3 次动作详情和 5 次复验，与预设策略已知动作的基准分开计算。
 
-启用 `fact_projector` 时，`facts`、`obs` 和 `discovered` 均只展示投影中的键值。需要公开的观测请显式从 `task.obs` 取值。磁盘仍保存原始数据。适配器还应限制摘要、动作说明、错误信息和证据引用中的内容。
+`facts` 和 `obs` 分开投影，同名字段各自保留来源。`fact_projector` 处理持久事实时看到空的 `obs`。默认用同一规则单独处理观测，此时 `task.facts` 和 `task.obs` 都指向本次观测。若结构或脱敏规则不同，传入 `obs_projector` 从 `task.obs` 选取并转换可公开字段。`discovered` 只返回相应视图中本次探测到的键值，磁盘仍保存原始数据。适配器还应限制摘要、动作说明、错误信息和证据引用中的内容。
 
 ## 同机多个进程争抢一个任务
 

@@ -136,7 +136,7 @@ def _is_contradictory_result(res: TransitionResult) -> bool:
 
 
 def _is_valid_state_name(value: Any) -> bool:
-    return isinstance(value, str) and bool(value.strip())
+    return _is_valid_action_id(value)
 
 
 def _is_valid_action_id(value: Any) -> bool:
@@ -447,10 +447,11 @@ class TaskEngine:
         fact_projector: Optional[Callable[[TaskState], Dict[str, Any]]] = None,
         history_limit: Optional[int] = None,
         evidence_ttl: Optional[float] = None,
+        obs_projector: Optional[Callable[[TaskState], Dict[str, Any]]] = None,
     ):
         self.store = store
         if not _is_valid_state_name(initial_state):
-            raise ValueError("initial_state must be a non-empty string")
+            raise ValueError("initial_state must be nonempty without outer whitespace or control characters")
         self.initial_state = initial_state
         self.actions_for_state = actions_for_state
         self.verifier = verifier
@@ -462,6 +463,7 @@ class TaskEngine:
         self.id_only_actions = id_only_actions
         self.max_auto_steps = max_auto_steps
         self.fact_projector = fact_projector
+        self.obs_projector = obs_projector
         if history_limit is not None and (type(history_limit) is not int or history_limit < 1):
             raise ValueError("history_limit must be a positive integer or None")
         self.history_limit = history_limit
@@ -528,6 +530,24 @@ class TaskEngine:
             fields["can_close"] = True
         return fields
 
+    def _project_facts(self, task: TaskState) -> Dict[str, Any]:
+        if self.fact_projector is None:
+            return task.facts
+        # A projector that merges both dictionaries must not overlay live data on facts.
+        return self.fact_projector(dataclasses.replace(task, obs={}) if task.obs else task)
+
+    def _project_obs(self, task: TaskState) -> Dict[str, Any]:
+        if not task.obs:
+            return {}
+        if self.obs_projector is not None:
+            projected = self.obs_projector(dataclasses.replace(task, facts={}))
+        elif self.fact_projector is not None:
+            # Reapply the same masks to this source, never substitute the durable value.
+            projected = self.fact_projector(dataclasses.replace(task, facts=task.obs))
+        else:
+            return task.obs
+        return {key: projected[key] for key in task.obs if key in projected}
+
     def _view(
         self,
         task: TaskState,
@@ -538,11 +558,8 @@ class TaskEngine:
         _inspected: Optional[Tuple[List[ActionSpec], Optional[Tuple[str, str]]]] = None,
     ) -> Dict[str, Any]:
         specs, spec_err = _inspected if _inspected is not None else self._inspect_specs(task)
-        view_facts = self.fact_projector(task) if self.fact_projector is not None else task.facts
-        # Apply the same projection to short-lived observations on every view.
-        view_obs = task.obs if self.fact_projector is None else {
-            key: view_facts[key] for key in task.obs if key in view_facts
-        }
+        view_facts = self._project_facts(task)
+        view_obs = self._project_obs(task)
         if task.frame_usage:
             extra = {**(extra or {}), "vision": task.frame_usage}
         if self.compact_output:
@@ -665,7 +682,7 @@ class TaskEngine:
 
     def _next_trace_meta(self, task: TaskState, specs: Optional[List[ActionSpec]] = None) -> Dict[str, Any]:
         next_specs = self._available_specs(task) if specs is None else specs
-        view_facts = self.fact_projector(task) if self.fact_projector is not None else task.facts
+        view_facts = self._project_facts(task)
         return {
             "branch_count": len(next_specs),
             "facts_bytes": utf8_bytes(view_facts) if view_facts else 0,
@@ -1337,17 +1354,29 @@ class TaskEngine:
             assert spec.side_effect == "read"
             result = self._invoke(task, spec, copy.deepcopy(task), call_params, preview=requested_dry)
             extra = dict(resolved)
-            if requested_dry or result.dry_run:
+            dry = requested_dry or result.dry_run
+            code = result.error_code
+            if dry:
                 extra["dry" if self.compact_output else "dry_run"] = True
-                extra.update(self._delivery_flags(task, rejected=True))
-            elif not (result.error_code or result.failed or result.outcome_unknown):
+            elif not code:
+                if result.outcome_unknown:
+                    code = "DIAGNOSTIC_OUTCOME_UNKNOWN"
+                elif result.failed:
+                    code = "DIAGNOSTIC_FAILED"
+                elif not result.effect_delivered:
+                    code = "DIAGNOSTIC_NOT_DELIVERED"
+            delivered = not dry and not code
+            extra["ed" if self.compact_output else "effect_delivered"] = delivered
+            if delivered:
                 task.facts.update(result.facts)
                 self.store.save(task)
-            if result.error_code:
-                extra.update(self._err_extra(result.error_code, result.summary))
+            if code:
+                extra.update(self._err_extra(code, result.summary))
             view = self._view(task, extra=extra)
             self.store.log_trace({"op": "resp", "task_id": task_id, "state": task.state,
-                                  "diagnostic": spec.id, "bytes": utf8_bytes(view)})
+                                  "diagnostic": spec.id, "action": spec.id, "bytes": utf8_bytes(view),
+                                  **({"dry_run": True} if dry else {}),
+                                  **({"error_code": code} if code else {})})
             return view
 
         # NEVER call a write/destructive execution handler on dry_run!
@@ -1627,7 +1656,7 @@ class TaskEngine:
         previous = task
         outcome = "accepted_unverified" if delivered else "not_accepted"
         if settling:
-            if (not delivered or not _is_valid_action_id(next_state) or next_state == task.state
+            if (not delivered or not _is_valid_state_name(next_state) or next_state == task.state
                     or pending.get("from_state") != task.state or not _is_valid_action_id(cleared_action)):
                 return self._reject_request(task, "resolve_pending", "INVALID_NEXT_STATE",
                                             "settlement needs a delivered step and a distinct successor")
@@ -1775,12 +1804,11 @@ class TaskEngine:
         else:
             task.facts.update(found)
         self.store.save(task)
-        if self.fact_projector is not None:
-            projected = self.fact_projector(task)
-            discovered_view = {k: projected[k] for k in found if k in projected}
-        else:
-            discovered_view = found
-        view = self._view(task, extra={"discovered": discovered_view})
+        view = self._view(task)
+        projected = view.get("obs" if replace_obs else "facts", {})
+        discovered_view = {key: projected[key] for key in found if key in projected}
+        if discovered_view or not self.compact_output:
+            view["discovered"] = discovered_view
         self.store.log_trace({
             "op": "discover",
             "task_id": task_id,

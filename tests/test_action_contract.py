@@ -362,6 +362,46 @@ class ActionContractTests(unittest.TestCase):
         raw_r = e_raw.discover("l01-raw")
         self.assertEqual(raw_r["discovered"], {"public": 3, "big": "RAW_OK"})
 
+    def test_same_key_is_projected_separately_for_facts_and_live_observations(self):
+        for compact in (True, False):
+            for merge in (True, False):
+                def project(t):
+                    values = {**t.facts, **t.obs} if merge else t.facts
+                    return {"price": values["price"] * 2} if "price" in values else {}
+
+                tid = f"projection-{compact}-{merge}"
+                found = {"price": 100, "private": "hidden"}
+                e = TaskEngine(self.store, "s", lambda t: [], self._no_verify,
+                               discoverer=lambda t: found, fact_projector=project, compact_output=compact)
+                e.create("job", task_id=tid)
+                e.discover(tid)
+                found = {"price": 85, "raw": "hidden"}
+                d = e.discover(tid, replace_obs=True)
+                self.assertEqual(d["facts"], {"price": 200})
+                self.assertEqual(d["discovered"], {"price": 170})
+                self.assertEqual(d["obs"], d["discovered"])
+                self.assertNotIn("hidden", str(d))
+                found = {"price": 101}
+                later = e.discover(tid)
+                self.assertEqual(later["discovered"], {"price": 202})
+                for view in (later, e.status(tid), e.resume(tid), e.verify(tid)):
+                    self.assertEqual(view["facts"], {"price": 202})
+                    self.assertEqual(view["obs"], {"price": 170})
+                    self.assertNotIn("hidden", str(view))
+                saved = self.store.load(tid)
+                self.assertEqual((saved.facts["price"], saved.obs["price"]), (101, 85))
+
+    def test_observation_projector_can_use_a_separate_allowlist(self):
+        e = TaskEngine(self.store, "s", lambda t: [], self._no_verify,
+                       discoverer=lambda t: {"frame": "raw", "private": "hidden"},
+                       fact_projector=lambda t: {}, obs_projector=lambda t: {"frame": len(t.obs["frame"])})
+        e.create("job", task_id="screen")
+        view = e.discover("screen", replace_obs=True)
+        self.assertEqual(view["obs"], {"frame": 3})
+        self.assertEqual(view["discovered"], view["obs"])
+        self.assertNotIn("hidden", str(view))
+        self.assertEqual(self.store.read_trace()[-1]["discovered_keys"], ["frame"])
+
     # ── M01 bonus hook: next_action_ids in trace ───────────────────────────
 
     def test_next_trace_meta_includes_next_action_ids(self) -> None:
@@ -618,6 +658,24 @@ class ActionContractTests(unittest.TestCase):
         self.assertFalse(out["ed"])
         self.assertIsNotNone(self.store.load("c06-target").pending_action)
         self.assertEqual(calls, ["w"])
+
+    def test_state_names_follow_one_rule_for_creation_guards_transitions_and_settlement(self):
+        for bad in (" padded", "padded ", "a\tb", "a\x00b"):
+            with self.subTest(state=bad):
+                def actions(t):
+                    return [ActionSpec("send", "", lambda s, p: TransitionResult(bad)),
+                            ActionSpec("check", "", self.fail, side_effect="read")]
+
+                with self.assertRaises(ValueError):
+                    TaskEngine(self.store, bad, actions, self._no_verify)
+                e = TaskEngine(self.store, "stage one", actions, self._no_verify)
+                tid = e.create("job")["id"]
+                self.assertEqual(e.act(tid, "send", expected_state=bad)["err"], "INVALID_GUARD")
+                rejected = e.act(tid, "send", expected_state="stage one")
+                self.assertEqual(rejected["err"], "INVALID_STATE")
+                view = e.resolve_pending(tid, rejected["pin"], delivered=True, evidence="receipt", next_state=bad)
+                self.assertEqual(view["err"], "INVALID_NEXT_STATE")
+                self.assertEqual(e.resume(tid)["pin"], rejected["pin"])
 
     # ── C07: Volatile actions_for_state consistency ────────────────────────
 

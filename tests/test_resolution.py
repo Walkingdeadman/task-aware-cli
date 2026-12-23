@@ -48,6 +48,69 @@ class ResolutionTests(unittest.TestCase):
         self.confirmed = True
         self.assertTrue(self.engine().verify("t")["ok"])
 
+    def test_diagnostic_failures_report_the_request_and_preserve_the_write(self):
+        e = self.engine()
+        pin = self.writes[0]
+        e.resolve_pending("t", pin, delivered=True, evidence="receipt")
+        before = e.store.load("t").to_dict()
+        for compact in (True, False):
+            engine = self.engine(compact)
+            ed, err = ("ed", "err") if compact else ("effect_delivered", "error_code")
+            for flags, code in ((dict(error_code="DIAG_TIMEOUT"), "DIAG_TIMEOUT"),
+                                (dict(failed=True), "DIAGNOSTIC_FAILED"),
+                                (dict(outcome_unknown=True), "DIAGNOSTIC_OUTCOME_UNKNOWN"),
+                                (dict(effect_delivered=False), "DIAGNOSTIC_NOT_DELIVERED")):
+                with self.subTest(compact=compact, code=code):
+                    def read(task, params):
+                        return TransitionResult("ignored", facts={"partial": True}, **flags)
+
+                    engine.actions_for_state = lambda task: [ActionSpec("probe", "", read, side_effect="read")]
+                    view = engine.act("t", "probe")
+                    self.assertFalse(view[ed])
+                    self.assertEqual(view[err], code)
+                    self.assertTrue(engine.status("t")[ed] and engine.resume("t")[ed])
+                    self.assertEqual(engine.store.load("t").to_dict(), before)
+
+    def test_locked_vision_errors_are_learned_per_action_without_double_counting(self):
+        def over_budget(task, params):
+            params["capture"](lambda: None)
+            params["capture"](lambda: None)
+            self.fail("second capture must be refused")
+
+        e = self.engine()
+        e.actions_for_state = lambda t: [
+            ActionSpec(name, "", over_budget, side_effect="read", cost_class="vision", vision_budget=1)
+            for name in ("left", "right")]
+        for name in ("left", "right"):
+            self.assertFalse(e.act("t", name)["ed"])
+        self.assertFalse([p for p in e.learn()["proposals"] if p["kind"] == "new_recovery_rule"])
+        e.resolve_pending("t", self.writes[0], delivered=True, evidence="receipt")
+        view = e.act("t", "left")
+        self.assertFalse(view["ed"])
+        self.assertEqual(view["err"], "VISION_BUDGET_EXHAUSTED")
+        events = e.store.read_trace()
+        self.assertEqual((events[-1]["action"], events[-1]["error_code"]), ("left", view["err"]))
+        report = e.learn()
+        self.assertEqual(report["vision_frames"], 3)
+        self.assertEqual(report["total_bytes"], sum(ev.get("bytes", 0) for ev in events))
+        rules = [p for p in report["proposals"] if p["kind"] == "new_recovery_rule"]
+        self.assertEqual([(p["state"], p["action"], p["error_code"]) for p in rules],
+                         [("ready", "left", "VISION_BUDGET_EXHAUSTED")])
+
+    def test_preview_error_does_not_count_as_an_executed_diagnostic(self):
+        def specs(t):
+            return [ActionSpec("write", "", lambda s, p: TransitionResult("ready", goal_verified=True)),
+                    ActionSpec("check", "", lambda s, p: TransitionResult("ready", error_code="NO_DATA"),
+                               side_effect="read")]
+
+        e = TaskEngine(TaskStore(self.root), "ready", specs, self.fail, evidence_ttl=30)
+        e.create("task", task_id="verify")
+        self.assertTrue(e.act("verify", "write")["verify_required"])
+        self.assertTrue(e.act("verify", "check", {"dry_run": True})["dry"])
+        self.assertFalse(e.act("verify", "check")["ed"])
+        self.assertTrue(e.resume("verify")["ed"])
+        self.assertFalse([p for p in e.learn()["proposals"] if p["kind"] == "new_recovery_rule"])
+
     def test_accepted_is_durable_read_only_until_independent_verification(self):
         e = self.engine()
         pin = self.writes[0]

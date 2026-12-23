@@ -334,7 +334,7 @@ def analyze_trace(
             if ev.get("auto") and ev.get("from") == ev.get("to") and not ev.get("progressed"):
                 auto_loops[(ev.get("from", "?"), ev.get("action", "?"))] += 1
             if ev.get("error_code"):
-                failures[(ev.get("from", "?"), ev["error_code"])] += 1
+                failures[(ev.get("from", "?"), None, ev["error_code"])] += 1
         elif op == "reject":
             st = ev.get("state", "?")
             invalid_actions[(st, ev.get("action", "?"))] += 1
@@ -355,7 +355,12 @@ def analyze_trace(
                 if is_poll:
                     poll_bytes += b
             if op in ("verify", "discover") and ev.get("error_code"):
-                failures[(st, ev["error_code"])] += 1
+                failures[(st, None, ev["error_code"])] += 1
+            elif op == "resp" and ev.get("diagnostic"):
+                if ev.get("dry_run"):
+                    dry_run_count += 1
+                elif ev.get("error_code"):
+                    failures[(st, ev.get("action", ev["diagnostic"]), ev["error_code"])] += 1
             se_tuple = _as_tuple(ev.get("next_side_effects"), str)
             idem_tuple = _as_tuple(ev.get("next_idempotent"), bool)
             ae_tuple = _as_tuple(ev.get("next_auto_eligible"), bool)
@@ -495,11 +500,12 @@ def analyze_trace(
         })
 
     # 3. Repeated error codes => add proactive probe or recovery action
-    for (st, err), cnt in failures.most_common():
+    for (st, diagnostic, err), cnt in failures.most_common():
         if cnt >= min_error_count:
             proposals.append({
                 "kind": "new_recovery_rule",
                 "state": st,
+                **({"action": diagnostic} if diagnostic else {}),
                 "error_code": err,
                 "evidence": f"failed {cnt}x in state '{st}' (threshold={min_error_count})",
                 "recommendation": f"Add pre-check or deterministic recovery branch for '{err}' in '{st}'.",
