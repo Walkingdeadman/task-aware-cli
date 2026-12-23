@@ -5,6 +5,8 @@ import sys
 import tempfile
 import unittest
 
+from examples.minimal.export_job import run
+from task_aware import TaskStore
 from task_aware.evaluate import check_step, evaluate
 from task_aware.regression import export_recipes, read_events, select
 
@@ -38,6 +40,14 @@ raise SystemExit(7)
 """]
             error = evaluate(generated, broken)["cases"]["lost_ack"]["steps"][0]["error"]
             self.assertEqual(error, "EVIDENCE_MISMATCH")
+
+    def test_unsupported_preview_becomes_zero_write_case(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run(Path(folder), {"op": "submit", "params": {"target": "report", "dry_run": True}})
+            selected, report = select(TaskStore(folder).read_trace(), export_recipes())
+            self.assertEqual(report["matches"], {"preview": 1})
+            self.assertEqual(selected[0]["steps"][0]["files"], {"accepted.log": None, "export.txt": None})
+            self.assertFalse((Path(folder) / "accepted.log").exists())
 
     def test_unknown_events_and_torn_utf8_never_supply_expected_values(self):
         events = read_events([b'{"op":"act","error_code":"private"}', b'\xe4', b'{}',

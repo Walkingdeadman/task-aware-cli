@@ -908,17 +908,7 @@ class TaskEngine:
             prev_state = task.state
             res = self._execute(task, spec, {})
             if res.dry_run:
-                self.store.log_trace({
-                    "op": "dry_run",
-                    "task_id": task.task_id,
-                    "from": prev_state,
-                    "action": spec.id,
-                    "to": res.new_state,
-                    "auto": True,
-                    "side_effect": spec.side_effect,
-                    "effect_delivered": False,
-                    "goal_verified": False,
-                })
+                self.store.log_trace(self._apply_transition(task, spec, res, auto=True))
                 preview_flags = {
                     "effect_delivered": False,
                     "goal_verified": False,
@@ -983,6 +973,7 @@ class TaskEngine:
                 "side_effect": spec.side_effect,
                 "effect_delivered": False,
                 "goal_verified": False,
+                **({"error_code": res.error_code} if res.error_code else {}),
             }
 
         prev = task.state

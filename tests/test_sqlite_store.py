@@ -96,6 +96,26 @@ class SQLiteTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.engine.create("report", task_id="export")
 
+    def test_conflict_after_delivery_keeps_the_persisted_intent(self):
+        original = self.store
+
+        class RaceAfterWrite(SQLiteStore):
+            def save(self, task):
+                if task.state == "submitted":
+                    pending = original.load("export")
+                    pending.facts["observed"] = True
+                    original.save(pending)
+                super().save(task)
+
+        engine = build_engine(self.root, RaceAfterWrite(self.store.path))
+        with self.assertRaises(SnapshotConflict):
+            engine.act("export", "send", {"target": "report"})
+        self.assertEqual(self.engine.resume("export")["pending"], "send")
+        retry = self.engine.act("export", "send", {"target": "report"})
+        self.assertEqual(retry["err"], "PENDING_OUTCOME_UNKNOWN")
+        self.assertTrue(self.engine.verify("export")["gv"])
+        self.assertEqual((self.root / "accepted.log").read_bytes(), b"report\n")
+
     def test_busy_database_cannot_reach_handler(self):
         engine = build_engine(self.root, SQLiteStore(self.store.path, timeout=0.05))
         db = sqlite3.connect(self.store.path)

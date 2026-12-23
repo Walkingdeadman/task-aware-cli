@@ -15,6 +15,7 @@ def export_recipes():
         ("reject", "TASK_ALREADY_TERMINAL", "normal"),
         ("reject", "INVALID_ACTION_FOR_STATE", "unverified_replay"),
         ("act", "WRONG_TARGET", "wrong_target"),
+        ("dry_run", "DRY_RUN_UNSUPPORTED", "preview"),
     )]
 
 
