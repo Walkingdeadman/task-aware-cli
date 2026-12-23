@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Task-Aware CLI v1 example profiles",
+  "anyOf": [{"$ref":"#/$defs/readOutput"}, {"$ref":"#/$defs/recoveryOutput"}],
+  "$defs": {
+    "readInput": {
+      "type":"object", "required":["phase"],
+      "properties":{"phase":{"type":"string"}, "requested":{}, "artifact":{}}
+    },
+    "readOutput": {
+      "type":"object", "required":["gv","reason"],
+      "oneOf":[
+        {"properties":{"gv":{"const":true}, "reason":{"const":"verified"}}},
+        {"properties":{"gv":{"const":false}, "reason":{"const":"missing_or_wrong_artifact"}}}
+      ]
+    },
+    "recoveryInput": {
+      "type":"object", "required":["op"],
+      "properties":{
+        "op":{"enum":["submit","resume","verify"]}, "drop_ack":{"type":"boolean"},
+        "params":{"type":"object","required":["target"],
+                  "properties":{"target":{"type":"string"},"dry_run":{"type":"boolean"}},
+                  "additionalProperties":false}
+      },
+      "if":{"properties":{"op":{"const":"submit"}}}, "then":{"required":["params"]},
+      "else":{"not":{"anyOf":[{"required":["params"]},{"required":["drop_ack"]}]}},
+      "additionalProperties":false
+    },
+    "recoveryOutput": {
+      "type":"object", "required":["id","st","ed","gv","ok","acts"],
+      "properties":{
+        "id":{"const":"export"}, "st":{"type":"string","minLength":1},
+        "ed":{"type":"boolean"}, "gv":{"type":"boolean"}, "ok":{"type":"boolean"},
+        "acts":{"type":"array","items":{"type":"string","minLength":1},"uniqueItems":true},
+        "dry":{"type":"boolean"}, "fail":{"type":"boolean"},
+        "err":{"type":"string","minLength":1},
+        "pending":{"const":"send"}, "pin":{"type":"string","pattern":"\\S"}
+      },
+      "allOf":[
+        {"if":{"properties":{"ok":{"const":true}}},
+         "then":{"properties":{"gv":{"const":true},"acts":{"maxItems":0}}},
+         "else":{"properties":{"gv":{"const":false}}}},
+        {"if":{"required":["fail"],"properties":{"fail":{"const":true}}},
+         "then":{"properties":{"ok":{"const":false},"acts":{"maxItems":0}}}},
+        {"if":{"required":["dry"],"properties":{"dry":{"const":true}}},
+         "then":{"properties":{"ok":{"const":false},"ed":{"const":false}}}},
+        {"if":{"anyOf":[{"required":["pending"]},{"required":["pin"]}]},
+         "then":{"required":["pending","pin"],"properties":{"ok":{"const":false},"ed":{"const":false},"acts":{"maxItems":0}}}}
+      ]
+    }
+  }
+}

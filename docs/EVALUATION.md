@@ -49,3 +49,14 @@ python3 -m task_aware.evaluate examples/minimal/recovery.json -- python3 -m exam
 ## 比较前后
 
 在相同用例上分别运行原实现、一次汇总和按需状态化方案。先逐 ID 排查退化、遗漏、假成功与重复写入，再比较开销。将新增故障固定为最小样例，先证实旧实现失败，再保留为回归用例。单次成功和正确停止分开计数。真实模型接入另记开发用量、修复轮数、首次通过、工具定义、说明查询、视觉与人工成本。
+
+## 跨语言验收
+
+从仓库根目录运行 `make ports`。Python、Node.js、Go、Rust 各跑 6 个只读用例，Python 和 Node.js 再各跑 5 个跨进程恢复用例。需要对应工具链，Cargo 首次构建可能联网获取锁定依赖。仅验收自己的程序时可单独替换下方 `--` 后的命令。
+
+```sh
+python3 -m task_aware.evaluate --conformance read -- python3 -m examples.minimal.inspect_job
+python3 -m task_aware.evaluate --conformance recovery -- python3 -m examples.minimal.export_job
+```
+
+[协议与示例](../contracts/v1/README.md) · [JSON Schema](../contracts/v1/profiles.schema.json)。每步启动新进程，相同用例共享证据目录。除响应类型和字段组合，还检查退出码、预演零写入、丢回执后拒绝重发与最终实物。只读通过仅代表只读能力。请只运行可信命令。

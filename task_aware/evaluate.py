@@ -10,6 +10,11 @@ import subprocess
 import sys
 import tempfile
 
+if __package__:
+    from . import conformance
+else:  # Direct script invocation.
+    import conformance
+
 
 def validate(cases):
     """Validate the whole suite before running any command."""
@@ -42,7 +47,7 @@ def validate(cases):
                     raise ValueError("use simple evidence filenames with text or null")
 
 
-def check_step(command, step, root, timeout):
+def check_step(command, step, root, timeout, profile=None):
     try:
         p = subprocess.run(command, input=json.dumps(step["input"]).encode(),
                            env={**os.environ, "TASK_CASE_DIR": str(root)}, capture_output=True,
@@ -61,6 +66,8 @@ def check_step(command, step, root, timeout):
             return {**result, "error": "INVALID_JSON"}
         if not isinstance(view, dict):
             return {**result, "error": "INVALID_VIEW"}
+        if profile and not conformance.valid_view(view, profile):
+            return {**result, "error": "INVALID_CONTRACT"}
         # A JSON number such as 1 must not pass as a boolean true.
         for key, expected in step["expect"].items():
             if key not in view or json.dumps(view[key], sort_keys=True) != json.dumps(expected, sort_keys=True):
@@ -78,7 +85,7 @@ def check_step(command, step, root, timeout):
     return result
 
 
-def evaluate(cases, command, timeout=5):
+def evaluate(cases, command, timeout=5, *, profile=None):
     validate(cases)
     if not command or not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("provide a command and a positive finite timeout")
@@ -87,7 +94,7 @@ def evaluate(cases, command, timeout=5):
         steps = []
         with tempfile.TemporaryDirectory() as root:
             for step in case["steps"]:
-                result = check_step(command, step, Path(root), timeout)
+                result = check_step(command, step, Path(root), timeout, profile)
                 steps.append(result)
                 if "error" in result:
                     break
@@ -98,11 +105,17 @@ def evaluate(cases, command, timeout=5):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--timeout", type=float, default=5, help="seconds per step")
-    parser.add_argument("cases", type=Path)
+    parser.add_argument("--conformance", action="store_true", help="use a v1 profile: read or recovery")
+    parser.add_argument("cases", help="fixture path or profile name")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     try:
-        report = evaluate(json.loads(args.cases.read_text(encoding="utf-8")), args.command, args.timeout)
+        profile = args.cases if args.conformance else None
+        cases = (conformance.cases(profile) if profile else
+                 json.loads(Path(args.cases).read_text(encoding="utf-8")))
+        report = evaluate(cases, args.command, args.timeout, profile=profile)
+        if profile:
+            report.update(version=1, profile=profile)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     print(json.dumps(report, ensure_ascii=False, indent=2))

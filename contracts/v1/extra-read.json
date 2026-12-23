@@ -1,0 +1,11 @@
+[
+  {"id":"unicode","steps":[
+    {"input":{"phase":"complete","requested":"报告 ①","artifact":"报告 ①"},"expect":{"gv":true}},
+    {"input":{"phase":"complete","requested":"报告 ①","artifact":"报告 1"},"expect":{"gv":false}}
+  ]},
+  {"id":"strict_identity","steps":[
+    {"input":{"phase":"complete","requested":1,"artifact":1},"expect":{"gv":false}},
+    {"input":{"phase":"complete","requested":" A","artifact":"A"},"expect":{"gv":false}},
+    {"input":{"phase":"complete","requested":"\t\n","artifact":"\t\n"},"expect":{"gv":false}}
+  ]}
+]
