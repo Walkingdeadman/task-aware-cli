@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .conformance import cases
 from .evaluate import validate
+from .metrics import usable_trace_event
 
 
 def export_recipes():
@@ -33,7 +34,7 @@ def select(events, recipes):
     hits = Counter()
     skipped = unmapped = 0
     for event in events:
-        if not isinstance(event, dict) or not isinstance(event.get("op"), str):
+        if not usable_trace_event(event):
             skipped += 1
             continue
         code = event.get("error_code")

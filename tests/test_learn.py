@@ -5,10 +5,39 @@ import sys
 import tempfile
 import unittest
 
-from task_aware import TaskStore, analyze_trace
+from task_aware import TaskEngine, TaskStore, analyze_trace
+from task_aware.regression import export_recipes, read_events, select
 
 
 class LearnTests(unittest.TestCase):
+    def test_malformed_events_cannot_supply_regression_candidates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(tmp)
+            store.log_trace({"op": "act", "error_code": ["WRONG_TARGET"]})
+            store.log_trace({"op": "act", "error_code": "WRONG_TARGET", "bytes": "unknown"})
+            store.log_trace({"op": "status", "state": {"bad": True}})
+            report = TaskEngine(store, "s", self.fail, self.fail).learn(recipes=export_recipes())
+            self.assertEqual(report["events_analyzed"], 0)
+            self.assertEqual(report["selection"]["skipped"], 3)
+            self.assertTrue(report["selection"]["review_required"])
+            self.assertEqual(report["regression_candidates"], [])
+            with store.trace_path.open("rb") as stream:
+                self.assertEqual(select(read_events(stream), export_recipes()), ([], report["selection"]))
+
+    def test_torn_trace_still_requires_review_when_known_failures_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(tmp)
+            store.log_trace({"op": "act", "error_code": "WRONG_TARGET"})
+            with store.trace_path.open("ab") as stream:
+                stream.write(b'{"op":"verify","error_code":"truncated')
+            engine = TaskEngine(store, "s", self.fail, self.fail)
+            report = engine.learn(recipes=export_recipes())
+            self.assertTrue(report["selection"]["review_required"])
+            self.assertEqual(report["selection"]["skipped"], 1)
+            self.assertEqual(report["selection"]["matches"], {"wrong_target": 1})
+            self.assertEqual(engine.learn()["skipped_trace_lines"], 1)
+            self.assertNotIn("truncated", str(report))
+
     def test_automation_and_new_recovery_rules_always_need_review(self):
         for effect, kind in (("read", "auto_advance"), ("write", "review_auto_advance")):
             event = dict(op="verify", state="s", branch_count=1, next_side_effects=[effect],

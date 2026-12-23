@@ -27,3 +27,5 @@ Omit `--output` for counts only. Files are created exclusively. Exit 0 means mat
 The example CLI `python3 -m examples.deploy_guard.task_cli learn --recipes approved.json` separates `diagnostics`, `regression_candidates` and `policy_drafts`. The Python API `engine.learn(recipes=recipes)` retains the flat `proposals` list. Only reviewed recipes supply test cases. Automation and recovery drafts carry `requires_review=true`. Nothing is applied automatically. Keep the full diagnostic report private.
 
 Only use sanitized recipes. Raw trace IDs, paths, text and predictions are never copied. For SQLite call `select(store.read_trace(), recipes)`. A shared error code can have several causes. Review actual evidence before adding a new recipe. This tool cannot reconstruct missing events or parameters and never executes requests.
+
+Check `skipped_trace_lines` in `learn` for damaged rows and malformed events. With recipes, these also count toward `selection.skipped` and trigger `selection.review_required` even if all other records match.

@@ -440,7 +440,7 @@ class TaskStore:
             try:
                 line = raw_line.decode("utf-8")
                 row = json.loads(line)
-            except (UnicodeDecodeError, json.JSONDecodeError):
+            except (ValueError, RecursionError):
                 self.last_skipped_trace_lines += 1
                 continue
             if not isinstance(row, dict):
@@ -1846,11 +1846,18 @@ class TaskEngine:
     def learn(self, min_error_count: int = 2, bytes_threshold: int = 260, *,
               recipes: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         """Read-only proposals. Only trusted recipes may supply regression cases."""
-        from .metrics import analyze_trace
-        events = self.store.read_trace()
+        from .metrics import analyze_trace, usable_trace_event
+        rows = self.store.read_trace()
+        events = [row for row in rows if usable_trace_event(row)]
         report = analyze_trace(events, min_error_count, bytes_threshold)
+        skipped = getattr(self.store, "last_skipped_trace_lines", 0) + len(rows) - len(events)
+        report["skipped_trace_lines"] = skipped
         report["regression_candidates"] = []
         if recipes is not None:
             from .regression import select
             report["regression_candidates"], report["selection"] = select(events, recipes)
+            if skipped:
+                # select only sees decoded rows. Torn records also need review.
+                report["selection"]["skipped"] += skipped
+                report["selection"]["review_required"] = True
         return report

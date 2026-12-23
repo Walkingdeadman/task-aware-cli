@@ -280,6 +280,18 @@ class RunReport:
         return self.search_space
 
 
+def usable_trace_event(event: Any) -> bool:
+    """Keep malformed identifiers and counts out of both metrics and recipe selection."""
+    if not isinstance(event, dict) or not isinstance(event.get("op"), str) or not event["op"].strip():
+        return False
+    for key in ("task_id", "state", "from", "to", "action", "diagnostic", "error_code"):
+        value = event.get(key)
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            return False
+    return all(type(event[key]) is int and event[key] >= 0
+               for key in ("bytes", "facts_bytes", "frames", "branch_count") if key in event)
+
+
 def analyze_trace(
     events: List[Dict[str, Any]],
     min_error_count: int = 2,
