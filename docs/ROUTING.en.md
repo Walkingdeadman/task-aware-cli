@@ -31,6 +31,14 @@ Keep tasks, evidence requirements and tool permissions fixed. Compare the same I
 
 When switching models mid-task, resume from durable state and downstream records. Reconcile pending writes first and stop if evidence is missing. A saved prediction can still be wrong. After confirming non-acceptance, check the source revision, rules and authorization before reusing a previous choice. Check business decisions, delivered results and duplicate writes separately before comparing cost per correct completion.
 
+## When can a saved prediction lead to a write?
+
+In the [handoff experiment](../experiments/handoff/README.en.md), 18 saved choices led to new tickets during simulated model outages. Nine went to the wrong team. In a [separate set of 36 requests](../experiments/agreement/README.en.md), two models agreed on five wrong choices. Score these experiments separately.
+
+Run `python3 -m examples.minimal.reviewed_choice`. In this [example](../examples/minimal/reviewed_choice.py), both models suggest IT for a booking. An independent reviewer approves Travel. `check` reads that decision. At submission the receiver rechecks the ticket, source and policy revisions, team and expiry. After a lost acknowledgement, `verify` matches the actual assignment against the intent and approval. Expiry prevents new submissions while allowing verification of existing receipts.
+
+This fixture is single-threaded. In production, make the conditional check and unique insert atomic at the receiver. A [separate regression](../tests/test_reviewed_choice.py) withholds all 18 previous suggestions without approval, including nine originally correct choices. Count those deferrals separately from successes.
+
 ## Data and limits
 
 One author wrote and labeled synthetic short requests in English and Chinese, evenly split in both sets. Some patterns recur. The domain differences in an earlier format comparison on the 144 cases motivated this follow-up. The choices were fixed before inference on the additional 72. The file preserves one observation for each of `2B`, `2B_code` and `3B` per case, 648 in total.

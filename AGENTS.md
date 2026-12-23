@@ -8,6 +8,7 @@ project, use [the short workflow](skills/task-aware-cli/SKILL.md).
 
 - **L0, one check** · [inspect_job.py](examples/minimal/inspect_job.py). Combine reads and verify the actual target. Stop here if this meets the goal.
 - **L1, recover a write** · [export_job.py](examples/minimal/export_job.py). Record intent before submission. Check downstream on restart. Never replay an unknown or accepted write.
+- **L1, review a prediction** · [reviewed_choice.py](examples/minimal/reviewed_choice.py). Keep suggestions separate from trusted approvals and recheck scope at the receiver.
 - **L2, multiple decisions** · [task_cli.py](examples/deploy_guard/task_cli.py). Expose current facts and legal actions. Keep approval and fresh evidence checks at the action boundary.
 
 For [local integrations](docs/INTEGRATIONS.en.md), run `make ports` for the
