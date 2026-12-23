@@ -37,6 +37,10 @@ Keep previews separate from execution. Bound I/O time, recheck scope and freshne
 before writing, and distinguish confirmed delivery (`ed`) from verified completion
 (`gv`). A successful process exit alone proves neither.
 
+For other languages, run the matching profile in `contracts/v1/README.md`.
+For recurring failures, map signals to reviewed cases in `docs/REGRESSION.en.md`.
+Do not infer the expected answer from the failed response.
+
 ## Report the trade-off
 
 Compare the original, a one-shot aggregate and any justified stateful version by ID.

@@ -72,7 +72,7 @@ Promote（合入下一版）
    - **短期观测 vs 长期事实**：跨窗口/跨帧的瞬时视觉观测应使用 `discover(task_id, replace_obs=True)` 写入 `task.obs`（整体替换，避免旧窗口的按钮/价格残留到新窗口），并附窗口代次/帧序号/质量；`task.facts` 仅存耐久配置事实。换窗、遮挡、过期或迟到帧时，禁止凭旧观测开放写动作。
    - **指标边界**：本仓库的 `utf8_bytes` / `approx_tokens` **仅覆盖 JSON 控制面与文本元数据**；多模态截图/视觉用量请另行统计（图片数、裁剪像素量、真实视觉 Token）。
    - `bytes_threshold`（默认 `260` UTF-8 bytes）只是**可调参考值**，而非硬上限。
-- **单执行者边界、合法负例与回归配对**：最小框架假定单执行者（多调用方请在 Store 适配层加 CAS/版本锁与认领）。高频自动化中「安全停止且 `gv=False`」属合法负例，请用 `expected_negatives` + `correctly_blocked` 计算 `verification_accuracy`，不要为了刷 100% 把合法失败伪装成 `gv=True`。基准回归门禁同时检查**精确交叉相乘的 `verify_rate_regression` / `accuracy_regression`**（避免四舍五入吞掉 `5000→4999` 类小幅回退）以及按稳定 fixture ID 配对的 `lost / gained / missing`。
+- **单执行者边界、合法负例与回归配对**：默认文件存储假定单执行者。[SQLite 存储](docs/CONTRACTS.md)为同机同任务提供版本检查，跨任务共享资源仍需单独认领。高频自动化中「安全停止且 `gv=False`」属合法负例，请用 `expected_negatives` + `correctly_blocked` 计算 `verification_accuracy`，不要为了刷 100% 把合法失败伪装成 `gv=True`。基准回归门禁同时检查**精确交叉相乘的 `verify_rate_regression` / `accuracy_regression`**（避免四舍五入吞掉 `5000→4999` 类小幅回退）以及按稳定 fixture ID 配对的 `lost / gained / missing`。
 - **长程任务拆开控制三项开销**。用 `fact_projector(task) -> dict` 控制输出事实，用 `history_limit=N` 控制快照内的最近 N 步，另行管理追加日志的保留周期。N 必须为正整数，默认保留全部步骤。限制历史后 `attempts` 仍为累计值，独立日志继续记事件，但不包含全部快照内容。需要的游标、业务证据和恢复依据应存入事实或外部存储。[可运行对照](examples/snapshot_budget.py)
 - **写入和恢复**。自动和显式写入都先记录 `pending_action`。结果不确定时显式返回 `outcome_unknown=True`。待确认期间可执行只读诊断。只有权威下游证明从未受理才可重新开放写入。确认已受理但尚未达成目标时使用 `resolve_pending(..., delivered=True, evidence=ref)`。启用 `evidence_ttl` 可强制要求写后同一代次的新鲜证据。详见[对账与核验契约](docs/CONTRACTS.md)。
 - **停止跟踪**。下游已受理且无途径核验时，由可信调用方决定是否记录理由和证据后收尾。调度器用 `task.terminal` 停止轮询，评估时单列 `closed_unverified`，不计为成功。

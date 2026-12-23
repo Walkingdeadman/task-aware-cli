@@ -10,6 +10,9 @@ project, use [the short workflow](skills/task-aware-cli/SKILL.md).
 - **L1, recover a write** · [export_job.py](examples/minimal/export_job.py). Record intent before submission. Check downstream on restart. Never replay an unknown or accepted write.
 - **L2, multiple decisions** · [task_cli.py](examples/deploy_guard/task_cli.py). Expose current facts and legal actions. Keep approval and fresh evidence checks at the action boundary.
 
+For [local integrations](docs/INTEGRATIONS.en.md), run `make ports` for the
+language profiles or `make mcp-check` inside the optional SDK environment.
+
 ## When editing this repository
 
 Preserve `ed` (confirmed delivery) separately from `gv` (verified goal).

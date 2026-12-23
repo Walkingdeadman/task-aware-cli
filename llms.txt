@@ -16,6 +16,11 @@
 
 ## Optional
 
+- [Paired evidence](docs/BENCHMARKS.en.md) — rescore five strategies on 100 paired inputs.
+- [Port a CLI](contracts/v1/README.md) — run read and recovery profiles independently.
+- [Generate regression fixtures](docs/REGRESSION.en.md) — select reviewed cases from failure traces.
+- [Integrations](docs/INTEGRATIONS.en.md) — model callback, SQLite, JSON runner and optional read-only MCP.
+
 - [CLI fixtures](docs/EVALUATION.md) — test an existing JSON CLI across processes.
 - [Contracts](docs/CONTRACTS.md) — resolve ambiguous writes and stale evidence.
 - [Recorded routing replay](docs/ROUTING.en.md) — compare model and answer formats on fresh cases.

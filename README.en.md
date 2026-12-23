@@ -1,6 +1,6 @@
 # task-aware-cli
 
-**Let code run deterministic steps and ask the agent only for decisions.** Turn a repeated task into a resumable command-line tool with explicit checks for completion. The tool keeps durable state and presents only relevant facts and legal actions. Python standard library, MIT license.
+**Let code run deterministic steps and ask the agent only for decisions.** Turn a repeated task into a resumable command-line tool with explicit checks for completion. The tool keeps durable state and presents only relevant facts and legal actions. Standard-library core, MIT license.
 
 [中文](README.md) · [Agent workflow](skills/task-aware-cli/SKILL.md) · [Reading map](llms.txt) · [Tests](tests/)
 
@@ -36,7 +36,7 @@ A hybrid layering keeps costs low without losing reliability—**keep low-level 
 AI Agent -> Task-Aware CLI (orchestration, recovery, decisions) -> Stateless aggregate CLI (inspect, execute, verify) -> OS / Apps
 ```
 
-The engine assumes a single executor. Adapters supply authorization checks, timeouts, target identity, observation freshness and independent verification. Multiple executors need ownership and locking or conditional writes.
+The default file store assumes one executor. [SQLite conditional writes](docs/INTEGRATIONS.en.md) coordinate local processes on one task. Adapters provide authorization, timeouts, identity, freshness, independent checks and coordination across tasks.
 
 ## Copy this into a coding agent
 
@@ -73,6 +73,12 @@ Each case has a unique ID and a list of steps. Each step sends its input object 
 Use `verification_accuracy` for correct outcomes including safe stops. Report false positives and unintended writes alongside it. `verify_rate` counts verified positives over all cases. `success_rate` counts reported successes.
 
 [Evaluation guide in Chinese](docs/EVALUATION.md) · [Contracts in Chinese](docs/CONTRACTS.md)
+
+## Optional integrations
+
+- [Decision callback](docs/ROUTING.en.md) · Attach your model to a set of permitted choices and withhold unqualified domains.
+- [Cross-language profiles](contracts/v1/README.md) · Run `make ports` for Python, Node.js, Go and Rust. [Generate regression cases from failure traces](docs/REGRESSION.en.md).
+- [Runner and MCP](docs/INTEGRATIONS.en.md) · Submit and verify from the CLI. Query stored flags and actions over stdio with an optional SDK.
 
 ## More offline experiments
 

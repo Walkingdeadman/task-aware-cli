@@ -1,6 +1,6 @@
 # task-aware-cli
 
-**让程序执行可确定的步骤，让 Agent 只处理需要判断的分支。** 把重复任务封装成可恢复、可验证的命令行工具。程序保留任务状态和证据，Agent 每次只看当前事实与合法动作。纯 Python 标准库，MIT 许可。
+**让程序执行可确定的步骤，让 Agent 只处理需要判断的分支。** 把重复任务封装成可恢复、可验证的命令行工具。程序保留任务状态和证据，Agent 每次只看当前事实与合法动作。核心仅需 Python 标准库，MIT 许可。
 
 [English](README.en.md) · [给 Agent 的短提示](prompts/iterate-task-cli.md) · [Agent 工作流](skills/task-aware-cli/SKILL.md) · [按需查阅](llms.txt) · [设计方法](METHODOLOGY.md) · [端侧与 GUI](docs/EDGE_AGENTS.md)
 
@@ -30,7 +30,7 @@ python3 -m examples.minimal.compare
 | L2 · 多阶段、分支或断点 | [部署与回滚](examples/deploy_guard/task_cli.py)，只向 Agent 提供当前事实和合法动作 |
 | 一次性开放探索 | 保留 Agent 判断，只封装可重复、可验证的局部步骤 |
 
-框架提供状态管理和动作边界。怎样判断版本正确、按钮仍有效、用户是否授权，需要接入方实现。默认单执行者，多个执行者共享资源时还要实现认领、版本检查和互斥。
+框架提供状态管理和动作边界。怎样判断版本正确、按钮仍有效、用户是否授权，需要接入方实现。默认文件存储适合单执行者。多个本地进程可用 [SQLite 条件写入](docs/CONTRACTS.md)保护同一任务，跨任务共享资源仍需单独协调。
 
 推荐采用**混合架构**——**底层工具尽量无状态，上层任务按需有状态**：
 
@@ -63,6 +63,12 @@ python3 -m task_aware.evaluate examples/minimal/recovery.json -- python3 -m exam
 验收器能运行任何遵循标准输入输出 JSON 约定的可信离线命令。[接入步骤与 Node.js 示例](docs/EVALUATION.md) · [参数、预演、对账和证据时效](docs/CONTRACTS.md)
 
 对外报告请区分流程自报成功率 `success_rate`、已验证正例占比 `verify_rate` 和包含正确拦截的判定准确率 `verification_accuracy`。同时列出误放行和重复写入。
+
+## 按需接入
+
+- [判断接口](docs/ROUTING.md) · 把自己的模型接到有限选项中，未达门槛的领域留给复核。
+- [跨语言验收](contracts/v1/README.md) · `make ports` 检查 Python、Node.js、Go、Rust。用[失败轨迹生成回归用例](docs/REGRESSION.md)。
+- [同一个任务接入 Runner 和 MCP](docs/INTEGRATIONS.md) · 命令行提交和复验，MCP 只查状态与动作。可选接入独立安装依赖。
 
 ## 更多离线实验
 
