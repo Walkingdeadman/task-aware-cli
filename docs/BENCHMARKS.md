@@ -2,7 +2,7 @@
 
 [English](BENCHMARKS.en.md)
 
-核心在 [task_aware](../task_aware/)，协议在 [contracts/v1](../contracts/v1/)。`make check` 只验状态转换、存储恢复和契约，不加载实验记录。
+核心在 [task_aware](../task_aware/)，协议在 [contracts/v1](../contracts/v1/)。`make check` 检查状态转换、崩溃恢复、验收契约和 `learn` 复核规则。它用本地示例和接入模板验证接口，不运行基准或加载实验记录。
 
 | 离线入口 | 覆盖范围 |
 |---|---|

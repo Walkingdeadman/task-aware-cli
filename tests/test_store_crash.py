@@ -107,11 +107,21 @@ class StoreCrashTests(unittest.TestCase):
         self.assertEqual(conflict["acts"], [])
         resumed = fresh().resume("export")
         self.assertFalse(resumed["ok"] or resumed["gv"])
-        if "pending" in resumed:
-            for key, confirmed, note in (("other", True, "stale proof"),
-                                         (pin, False, "no reply"), (pin, True, " ")):
+        # The last atomic replacement, not the view under test, determines the lock.
+        expect_pending = boundary == "committed" if phase == "intent" else boundary != "committed"
+        self.assertEqual("pending" in resumed, expect_pending)
+        stored = TaskStore(root).load("export").pending_action
+        self.assertEqual(stored is not None, expect_pending)
+        if expect_pending:
+            self.assertEqual(resumed["pending"], "send")
+            self.assertEqual(stored["id"], pin)
+            for key, confirmed, note, error in (
+                ("other", True, "stale proof", "PENDING_INTENT_MISMATCH"),
+                (pin, False, "no reply", "INSUFFICIENT_EVIDENCE"),
+                (pin, True, " ", "INSUFFICIENT_EVIDENCE"),
+            ):
                 blocked = fresh().reconcile_pending("export", key, not_accepted=confirmed, evidence=note)
-                self.assertIn(blocked["err"], ("INSUFFICIENT_EVIDENCE", "PENDING_INTENT_MISMATCH"))
+                self.assertEqual(blocked["err"], error)
                 self.assertEqual(fresh().resume("export")["pin"], pin)
                 self.assertEqual(submit()["err"], "PENDING_OUTCOME_UNKNOWN")
         if phase == "intent":

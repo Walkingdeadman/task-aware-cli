@@ -2,7 +2,7 @@
 
 [中文](BENCHMARKS.md)
 
-Run `make check` for the [engine](../task_aware/) and [contracts](../contracts/v1/) including crash recovery. It loads no recorded studies.
+Run `make check` for [engine](../task_aware/) transitions, crash recovery, [contracts](../contracts/v1/) and `learn` review rules. It uses local examples and the adapter template as fixtures without running benchmarks or loading recorded studies.
 
 | Target | Coverage |
 |---|---|
