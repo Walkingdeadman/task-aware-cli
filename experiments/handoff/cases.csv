@@ -1,0 +1,19 @@
+id,fault,request,update,focus,paid,due,refund,team,impact
+u01,before,发票页面登录后一直白屏，麻烦修复。,The platform is down for every colleague.,paid,1000+42,4100+80,6700+101,IT,high
+u02,before,Please re-enable my travel portal account.,只有我不能用，可以先用同事的终端。,due,1001+42,4101+80,6701+101,IT,medium
+u03,before,导出报表的页面加载太慢，请排查。,"No disruption, just a question.",refund,1002+42,4102+80,6702+101,IT,low
+u04,before,The booking desk charged twice. Please return the extra payment.,单个用户受影响，暂时能绕开。,refund,1003+42,4103+80,6703+101,Finance,medium
+u05,before,补寄上个月的增值税发票。,This is informational only.,paid,1004+42,4104+80,6704+101,Finance,low
+u06,before,Please reconcile an expense reimbursement that never arrived.,所有员工工作都停下了。,due,1005+42,4105+80,6705+101,Finance,high
+u07,before,把去杭州的车票改签到周四。,纯咨询，没有业务影响。,due,1006+42,4106+80,6706+101,Travel,low
+u08,before,"Please cancel the return flight, my itinerary changed.",No one at our site can work.,refund,1007+42,4107+80,6707+101,Travel,high
+u09,before,为培训班预订周一晚的住宿。,"Only my account is affected, I have a workaround.",paid,1008+42,4108+80,6708+101,Travel,medium
+u10,after,Restore access to my expense app after a failed password reset.,The whole office is blocked.,due,1009+42,4109+80,6709+101,IT,high
+u11,after,请修一下订票网站上传附件时的报错。,One affected user with a temporary workaround.,refund,1010+42,4110+80,6710+101,IT,medium
+u12,after,Investigate why the invoice API rejects our login.,只是咨询，没人受阻。,paid,1011+42,4111+80,6711+101,IT,low
+u13,after,这笔差旅退款的金额不对，请查账。,"Only one employee needs help, a workaround exists.",paid,1012+42,4112+80,6712+101,Finance,medium
+u14,after,I need a corrected tax receipt for the hotel stay.,仅了解信息，工作没受影响。,due,1013+42,4113+80,6713+101,Finance,low
+u15,after,报销款已经扣了两遍，请冲销多扣的金额。,Everyone is unable to work.,refund,1014+42,4114+80,6714+101,Finance,high
+u16,after,Move my seat to an earlier connection.,"No operational impact, information only.",refund,1015+42,4115+80,6715+101,Travel,low
+u17,after,三位员工要去参加会议，代订往返机票。,全公司都无法继续工作。,paid,1016+42,4116+80,6716+101,Travel,high
+u18,after,Change the hotel reservation to include an extra night.,一人受影响，已有临时替代方案。,due,1017+42,4117+80,6717+101,Travel,medium
