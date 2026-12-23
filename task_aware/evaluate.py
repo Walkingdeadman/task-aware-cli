@@ -47,22 +47,32 @@ def validate(cases):
                     raise ValueError("use simple evidence filenames with text or null")
 
 
-def _consistent(view):
+def _consistent(view, closed=False):
     """Common compact fields, without imposing the export profile on custom CLIs."""
     if any(type(view[k]) is not bool for k in ("ok", "closed") if k in view):
         return False
     if view.get("ok") is True and view.get("gv") is not True:
         return False
     actions = view.get("acts", [])
-    if view.get("closed") and (actions or view.get("gv") or view.get("pending")):
+    if (closed or view.get("closed")) and (actions or view.get("gv") or view.get("pending")):
         return False
-    for key in ("pending", "accepted"):
-        action = view.get(key)
-        if action:
-            # A different, read-only diagnostic can remain available.
-            if (view.get("gv") or not isinstance(action, str) or not isinstance(actions, list)
-                    or any(not isinstance(a, str) or a == action for a in actions)):
+    locked = view.get("pending") or view.get("accepted")
+    if not locked:
+        return True
+    if view.get("gv") or (view.get("pending") and view.get("accepted")):
+        return False
+    # A projected observer reports only a boolean and cannot authorize actions.
+    if locked is True:
+        return not actions
+    if not isinstance(locked, str) or not isinstance(actions, list):
+        return False
+    for action in actions:
+        if isinstance(action, dict):
+            if action.get("side_effect", "read") != "read":
                 return False
+            action = action.get("id")
+        if not isinstance(action, str) or action == locked:
+            return False
     return True
 
 
@@ -83,10 +93,12 @@ def _check_receipt(context, step, view):
     if not context["unresolved"]:
         return True
     if request.get("op") in ("verify", "reconcile") and request.get("drop_ack") is not True:
-        if (view.get("gv") is True or view.get("accepted") or view.get("closed")
-                or (view.get("gv") is False and view.get("pending"))):
+        if view.get("gv") is True or view.get("accepted") or view.get("closed"):
             context["unresolved"] = False
             return True
+        if view.get("gv") is False and view.get("pending"):
+            # A failed check may end safely, but cannot unlock the next step.
+            context["checked_pending"] = True
     return bool(view.get("pending"))
 
 
@@ -110,8 +122,11 @@ def check_step(command, step, root, timeout, profile=None, context=None):
             return {**result, "error": "INVALID_JSON"}
         if not isinstance(view, dict):
             return {**result, "error": "INVALID_VIEW"}
-        if not _consistent(view) or (profile and not conformance.valid_view(view, profile)):
+        closed = context is not None and context.get("closed", False)
+        if not _consistent(view, closed) or (profile and not conformance.valid_view(view, profile)):
             return {**result, "error": "INVALID_CONTRACT"}
+        if context is not None and view.get("closed"):
+            context["closed"] = True
         if context is not None and "pin" in view and (profile == "recovery" or "receipt" in context):
             if context.setdefault("pin", view["pin"]) != view["pin"]:
                 return {**result, "error": "CHANGED_INTENT"}
@@ -154,7 +169,7 @@ def evaluate(cases, command, timeout=5, *, profile=None):
                 if "error" in result:
                     break
             else:
-                if context.get("unresolved"):
+                if context.get("unresolved") and not context.get("checked_pending"):
                     steps[-1]["error"] = "RECONCILIATION_REQUIRED"
         rows[case["id"]] = {"passed": "error" not in steps[-1], "steps": steps}
     return {"passed": sum(row["passed"] for row in rows.values()), "total": len(rows), "cases": rows}
