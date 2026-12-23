@@ -2,7 +2,8 @@
   {"id":"book_once","steps":[
     {"input":{"op":"submit","params":{"slot":"morning"}},"expect":{"ed":true,"gv":false},"files":{"slot":"morning"}},
     {"input":{"op":"verify"},"expect":{"ok":true,"gv":true},"files":{"slot":"morning"}},
-    {"input":{"op":"submit","params":{"slot":"morning"}},"expect":{"err":"TASK_ALREADY_TERMINAL","acts":[]},"files":{"slot":"morning"}}
+    {"input":{"op":"submit","params":{"slot":"morning"}},"expect":{"err":"TASK_ALREADY_TERMINAL","acts":[]},"files":{"slot":"morning"}},
+    {"input":{"op":"submit","params":{"slot":"evening"}},"expect":{"err":"WRONG_SLOT","ok":false,"gv":false,"ed":false,"acts":[]},"files":{"slot":"morning"}}
   ]},
   {"id":"wrong_slot","steps":[
     {"input":{"op":"submit","params":{"slot":"evening"}},"expect":{"err":"WRONG_SLOT","gv":false},"files":{"slot":null,"receipt":null}}

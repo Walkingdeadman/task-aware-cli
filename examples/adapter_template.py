@@ -7,6 +7,12 @@ import sys
 
 from task_aware import ActionSpec, ParamSpec, TaskEngine, TaskStore, TransitionResult
 
+SLOT = "morning"  # Host-authorized target, independent of the incoming request.
+
+
+def reject(code):
+    return {"err": code, "ok": False, "gv": False, "ed": False, "acts": []}
+
 
 def read_state(root):
     """Query the receiver, never the engine's cached success flag."""
@@ -27,7 +33,7 @@ def book(root, pin, slot):
 
 
 def record_intent(engine, params):
-    view = engine.create("morning", task_id="booking")
+    view = engine.create(SLOT, task_id="booking")
     if view.get("err") == "TASK_ID_CONFLICT":
         return view
     # act persists the intent before calling send. Never generate a second ID.
@@ -48,6 +54,21 @@ def verify_goal(root, task):
 
 
 def run(root, request):
+    # Check scope before create/act can replay an earlier terminal verdict.
+    op = request.get("op") if isinstance(request, dict) else None
+    if op == "submit":
+        params = request.get("params")
+        if (request.keys() - {"op", "params", "drop_ack"} or type(request.get("drop_ack", False)) is not bool
+                or not isinstance(params, dict) or params.keys() - {"slot", "dry_run"}
+                or type(params.get("dry_run", False)) is not bool):
+            return reject("INVALID_REQUEST")
+        if params.get("slot") != SLOT:
+            return reject("WRONG_SLOT")
+        if params.get("dry_run"):
+            return reject("DRY_RUN_UNSUPPORTED")
+    elif op not in ("resume", "verify") or set(request) != {"op"}:
+        return reject("INVALID_REQUEST")
+
     def send(task, params):
         if params["slot"] != task.goal:
             return TransitionResult("blocked", effect_delivered=False, failed=True, error_code="WRONG_SLOT")
@@ -64,11 +85,13 @@ def run(root, request):
                         params=ParamSpec(required=("slot",), scope=("slot",)))
     engine = TaskEngine(TaskStore(root), "ready", lambda t: [action] if t.state == "ready" else [],
                         lambda t: verify_goal(root, t), auto_advance=False)
-    if request["op"] == "submit":
-        if request.keys() - {"op", "params", "drop_ack"}:
-            raise ValueError("unexpected input")
-        return record_intent(engine, request["params"])
-    return {"resume": engine.resume, "verify": engine.verify}[request["op"]]("booking")
+    if op == "submit":
+        return record_intent(engine, params)
+    if not engine.store.exists("booking"):
+        return reject("TASK_NOT_FOUND")
+    if engine.store.load("booking").goal != SLOT:
+        return reject("TASK_ID_CONFLICT")
+    return {"resume": engine.resume, "verify": engine.verify}[op]("booking")
 
 
 if __name__ == "__main__":
