@@ -19,6 +19,8 @@ python3 -m examples.minimal.compare
 
 如需同时复算模型选择实验，运行 `make quick`。也可单独运行 `python3 -m examples.minimal.routing`。回放使用 144 条记录选方案，另用 72 条计分，不发起新的模型请求。
 
+[五组本地模型实验与脱敏记录](docs/BENCHMARKS.md) · `python3 -m experiments.five_arms` 从 500 次运行复算程序复用与中断恢复的收益。
+
 ## 选最小实现
 
 | 任务 | 从这里开始 |

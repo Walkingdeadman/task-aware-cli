@@ -19,6 +19,8 @@ python3 -m examples.minimal.compare
 
 Use `make quick` for both experiments or `python3 -m examples.minimal.routing` for the replay alone. It selects a policy on 144 recorded cases and scores 72 fresh cases without new inference.
 
+[Five local model strategies and sanitized records](docs/BENCHMARKS.en.md) · Run `python3 -m experiments.five_arms` to audit 500 paired trial records.
+
 ## Choose the smallest implementation
 
 | Need | Start here |
