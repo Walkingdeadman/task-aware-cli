@@ -47,6 +47,49 @@ def validate(cases):
                     raise ValueError("use simple evidence filenames with text or null")
 
 
+def _consistent(view):
+    """Common compact fields, without imposing the export profile on custom CLIs."""
+    if any(type(view[k]) is not bool for k in ("ok", "closed") if k in view):
+        return False
+    if view.get("ok") is True and view.get("gv") is not True:
+        return False
+    actions = view.get("acts", [])
+    if view.get("closed") and (actions or view.get("gv") or view.get("pending")):
+        return False
+    for key in ("pending", "accepted"):
+        action = view.get(key)
+        if action:
+            # A different, read-only diagnostic can remain available.
+            if (view.get("gv") or not isinstance(action, str) or not isinstance(actions, list)
+                    or any(not isinstance(a, str) or a == action for a in actions)):
+                return False
+    return True
+
+
+def _check_receipt(context, step, view):
+    """A drop_ack fixture with a receiver record needs a later observable check."""
+    request = step["input"]
+    if request.get("drop_ack") is True and "receipt" not in context:
+        evidence = {k: v for k, v in step.get("files", {}).items() if v}
+        if evidence:
+            context["receipt"] = evidence
+            context["unresolved"] = True
+            if view is None:
+                return True
+    if "receipt" not in context:
+        return True
+    if view is None or view.get("acts"):
+        return False
+    if not context["unresolved"]:
+        return True
+    if request.get("op") in ("verify", "reconcile") and request.get("drop_ack") is not True:
+        if (view.get("gv") is True or view.get("accepted") or view.get("closed")
+                or (view.get("gv") is False and view.get("pending"))):
+            context["unresolved"] = False
+            return True
+    return bool(view.get("pending"))
+
+
 def check_step(command, step, root, timeout, profile=None, context=None):
     try:
         p = subprocess.run(command, input=json.dumps(step["input"]).encode(),
@@ -59,23 +102,32 @@ def check_step(command, step, root, timeout, profile=None, context=None):
     result = {"bytes": len(p.stdout), "exit": p.returncode}
     if p.returncode != step.get("exit", 0):
         return {**result, "error": "EXIT"}
-    if step.get("expect"):
+    view = None
+    if step.get("expect") or p.stdout.strip():
         try:
             view = json.loads(p.stdout.decode("utf-8"))
         except (ValueError, UnicodeError):
             return {**result, "error": "INVALID_JSON"}
         if not isinstance(view, dict):
             return {**result, "error": "INVALID_VIEW"}
-        if profile and not conformance.valid_view(view, profile):
+        if not _consistent(view) or (profile and not conformance.valid_view(view, profile)):
             return {**result, "error": "INVALID_CONTRACT"}
-        if profile == "recovery" and context is not None and "pin" in view:
+        if context is not None and "pin" in view and (profile == "recovery" or "receipt" in context):
             if context.setdefault("pin", view["pin"]) != view["pin"]:
                 return {**result, "error": "CHANGED_INTENT"}
         # A JSON number such as 1 must not pass as a boolean true.
-        for key, expected in step["expect"].items():
+        for key, expected in step.get("expect", {}).items():
             if key not in view or json.dumps(view[key], sort_keys=True) != json.dumps(expected, sort_keys=True):
                 return {**result, "error": "MISMATCH", "field": key}
-    for name, expected in step.get("files", {}).items():
+    files = step.get("files", {})
+    if context is not None:
+        if not _check_receipt(context, step, view):
+            return {**result, "error": "RECONCILIATION_REQUIRED"}
+        receipt = context.get("receipt", {})
+        if any(k in files and files[k] != v for k, v in receipt.items()):
+            return {**result, "error": "EVIDENCE_MISMATCH"}
+        files = {**files, **receipt}
+    for name, expected in files.items():
         path = root / name
         try:
             if path.is_symlink() or (path.exists() and not path.is_file()):
@@ -101,6 +153,9 @@ def evaluate(cases, command, timeout=5, *, profile=None):
                 steps.append(result)
                 if "error" in result:
                     break
+            else:
+                if context.get("unresolved"):
+                    steps[-1]["error"] = "RECONCILIATION_REQUIRED"
         rows[case["id"]] = {"passed": "error" not in steps[-1], "steps": steps}
     return {"passed": sum(row["passed"] for row in rows.values()), "total": len(rows), "cases": rows}
 
