@@ -27,6 +27,10 @@ Apple M1, four CPU threads, Qwen3.5-2B Q4_K_M, 2,048 context, clear cache per re
 
 The 500 runs reuse 24 synthetic ticket texts. The public rows retain anonymous IDs, task and fault types, predictions and targets, technical outcomes, counts, evidence flags and elapsed times. Input comes from the tokenizer. Sampled counts include terminal tokens. Replay can recompute metrics, but cannot remeasure clocks, reconstruct prompts or inspect original files. It does not establish generalization to unknown tools, third-party UI or phone energy use.
 
+## Optional recovery study
+
+[Lean proofs and Python comparison](../experiments/recovery/README.en.md) cover failed saves, lost replies, reconciliation and re-verification. See the [file export regression](REGRESSION.en.md) for actual process interruption and readback.
+
 ## Other recorded studies
 
 [Model and format selection](ROUTING.en.md) · [Recovery across models](../experiments/handoff/README.en.md) · [Shared routing errors](../experiments/agreement/README.en.md)
