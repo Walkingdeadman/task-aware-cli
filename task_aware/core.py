@@ -13,8 +13,8 @@ Design principles:
    stop immediately on `dry_run`, `error_code`, `failed`, or fixed-point self-loops.
 6. Log UTF-8 bytes on EVERY operation — including terminal `TASK_ALREADY_TERMINAL` retries
    and `create_replay` idempotent hits.
-7. Single-executor contract: multi-caller deployments should add CAS/locking in their store;
-   timeout enforcement on blocking I/O belongs in handlers or outer callers.
+7. JSON assumes one executor. SQLiteStore adds conditional writes for one local database.
+   Timeout enforcement on blocking I/O belongs in handlers or outer callers.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
 
 
 from .params import ParamSpec
@@ -273,6 +273,34 @@ class TaskState:
         )
 
 
+class TaskStorage(Protocol):
+    def exists(self, task_id: str) -> bool: ...
+    def save(self, task: TaskState) -> None: ...
+    def load(self, task_id: str) -> TaskState: ...
+    def log_trace(self, event: Dict[str, Any]) -> None: ...
+    def read_trace(self) -> List[Dict[str, Any]]: ...
+
+
+def validate_snapshot(data: Any, task_id: str, source: str, *,
+                      allow_mismatch: bool = False) -> Optional[Dict[str, Any]]:
+    if not isinstance(data, dict):
+        raise ValueError(f"corrupt snapshot for {task_id!r}: {source}")
+    stored_id = data.get("task_id")
+    if stored_id != task_id:
+        if allow_mismatch and isinstance(stored_id, str):
+            return None
+        raise ValueError(f"task_id collision: requested {task_id!r}, stored {stored_id!r}")
+    if (
+        not _is_valid_state_name(data.get("state"))
+        or not isinstance(data.get("goal"), str)
+        or (data.get("pending_action") is not None and not isinstance(data.get("pending_action"), dict))
+        or (data.get("accepted_action") is not None and
+            (not isinstance(data["accepted_action"], dict) or data.get("pending_action") is not None))
+    ):
+        raise ValueError(f"corrupt snapshot for {task_id!r}: {source}")
+    return data
+
+
 class TaskStore:
     """Atomic JSON file persistence + append-only JSONL trace log."""
 
@@ -301,22 +329,7 @@ class TaskStore:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ValueError(f"corrupt snapshot for {task_id!r}: {path.name}") from exc
-        if not isinstance(data, dict):
-            raise ValueError(f"corrupt snapshot for {task_id!r}: {path.name}")
-        stored_id = data.get("task_id")
-        if stored_id != task_id:
-            if allow_mismatch and isinstance(stored_id, str):
-                return None
-            raise ValueError(f"task_id collision: requested {task_id!r}, stored {stored_id!r}")
-        if (
-            not _is_valid_state_name(data.get("state"))
-            or not isinstance(data.get("goal"), str)
-            or (data.get("pending_action") is not None and not isinstance(data.get("pending_action"), dict))
-            or (data.get("accepted_action") is not None and
-                (not isinstance(data["accepted_action"], dict) or data.get("pending_action") is not None))
-        ):
-            raise ValueError(f"corrupt snapshot for {task_id!r}: {path.name}")
-        return data
+        return validate_snapshot(data, task_id, path.name, allow_mismatch=allow_mismatch)
 
     def _read_snapshot(self, task_id: str) -> Optional[Dict[str, Any]]:
         hashed = self._task_path(task_id)
@@ -415,7 +428,7 @@ class TaskEngine:
 
     def __init__(
         self,
-        store: TaskStore,
+        store: TaskStorage,
         initial_state: str,
         actions_for_state: Callable[[TaskState], List[ActionSpec]],
         verifier: Callable[[TaskState], Tuple[bool, str, Dict[str, Any]]],

@@ -80,3 +80,19 @@ assert view["closed"] and view["ed"] and not view["gv"] and not view["ok"]
 `python3 -m examples.deploy_guard.interactions` 比较相同的 16 次引擎调用。5 个模拟场景下，对外返回 16 → 8 次，输出 3,536 → 2,607 字节。该实验包含 3 次动作详情和 5 次复验，与预设策略已知动作的基准分开计算。
 
 启用 `fact_projector` 时，`facts`、`obs` 和 `discovered` 均只展示投影中的键值。需要公开的观测请显式从 `task.obs` 取值。磁盘仍保存原始数据。适配器还应限制摘要、动作说明、错误信息和证据引用中的内容。
+
+## 同机多个进程争抢一个任务
+
+默认文件存储适合单执行者。并发命令可共用独立的本地 SQLite 文件。
+
+```python
+from task_aware.sqlite_store import SQLiteStore, SnapshotConflict
+
+store = SQLiteStore(".task_state/jobs.sqlite3", timeout=5)
+```
+
+将 `store` 传给 `TaskEngine`。首次保存只允许插入新 ID，之后每次保存必须匹配加载时的版本。引擎先提交写入意图再调用处理器。两个进程拿到同一版本时，只有一个能保存该意图。处理器运行期间不持有数据库事务。事件日志独立提交，允许按任务和条数读取，如 `store.read_trace(task_id="export", limit=20)`。
+
+遇到 `SnapshotConflict`、锁超时或 I/O 异常时，丢弃旧对象，先恢复任务再核对下游。冲突也可能出现在写入之后，不能按异常类型推测是否已送达。不要在写进程仍可能执行时手动解除未决锁。版本检查只覆盖同库同一任务，不提供跨机器协调、不同 ID 间的资源互斥或下游恰好一次保证。下游仍需按业务键去重。
+
+使用全新目录或明确迁移已审计的快照，切勿在已有 JSON 未决任务上直接切换空库。可用 `python3 -m task_aware.evaluate --conformance recovery -- python3 -m examples.minimal.export_job --sqlite` 演练恢复。双进程竞争、锁超时和过期版本见 [测试](../tests/test_sqlite_store.py)。
