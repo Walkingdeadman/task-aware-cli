@@ -34,3 +34,9 @@ One author wrote and labeled synthetic short requests in English and Chinese, ev
 - Original runs used an Apple M1, four CPU threads, a 2,048-token window, Qwen3.5-2B and Qwen2.5-3B-Instruct, both Q4_K_M. Each request started with empty context and greedily selected one legal letter. Replay recomputes policy selection and scoring only. It cannot remeasure inference, end-to-end latency, energy, billing or real-world performance.
 
 For your own task, define the domain, external success evidence and safe stops. Reserve fresh cases from other authors. Run every candidate on the same inputs and include tool definitions, vision and review costs in your acceptance criteria. Keep write authorization and independent checks separate from model selection.
+
+## Connect a model
+
+Run `python3 -m examples.minimal.judge`. The [example](../examples/minimal/judge.py) admits only domains reaching 90% during selection. Its stub returns E for an exchange. Two domains are withheld. The replay score of 67/72 includes those domains and cannot be attributed to this stricter policy.
+
+Supply [decide](../task_aware/decision.py) with an approved domain map, the known domain, a minimal question and a `predict(route, question)` callback. Use `route.config` to select the backend, offer `route.options` as code and semantic ID pairs and return exactly one code. Enforce timeouts, cost and data boundaries inside the callback. An unknown domain, empty input, adapter failure or invalid code returns `choice=None` for separate review. The decision never executes an action.

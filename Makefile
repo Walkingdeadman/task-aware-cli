@@ -19,6 +19,7 @@ quick:
 
 check: test quick bench player snapshots
 	python3 -m experiments.five_arms
+	python3 -m examples.minimal.judge
 	python3 -m examples.compact_report
 	python3 -m examples.transfer_suite
 	python3 -m examples.deploy_guard.interactions
