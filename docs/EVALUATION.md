@@ -66,3 +66,22 @@ python3 -m task_aware.evaluate --conformance recovery -- python3 -m examples.min
 ```
 
 [协议与示例](../contracts/v1/README.md) · [JSON Schema](../contracts/v1/profiles.schema.json)。每步启动新进程，相同用例共享证据目录。除响应类型和字段组合，还检查退出码、预演零写入、丢回执后拒绝重发与最终实物。只读通过仅代表只读能力。请只运行可信命令。
+
+## 试用一次带人工决策的流程
+
+```bash
+python3 -m examples.deploy_guard.task_cli create --scenario port_conflict --task-id demo
+python3 -m examples.deploy_guard.task_cli actions demo --describe
+python3 -m examples.deploy_guard.task_cli act demo stop_stale
+python3 -m examples.deploy_guard.task_cli resume demo
+python3 -m examples.deploy_guard.task_cli verify demo
+python3 -m examples.deploy_guard.task_cli learn --min-errors 2 --bytes-threshold 260
+```
+
+示例只改变本地模拟状态。真实项目中，显式选择动作仍须遵守执行方的授权规则。同一 ID 和相同创建参数会返回已有任务，变更输入会收到 `TASK_ID_CONFLICT`。重跑新任务请换 ID。
+
+```bash
+python3 -m examples.deploy_guard.task_cli --no-auto create --scenario clean_deploy --task-id preview
+python3 -m examples.deploy_guard.task_cli --no-auto act preview preflight
+python3 -m examples.deploy_guard.task_cli --no-auto act preview deploy --dry-run
+```

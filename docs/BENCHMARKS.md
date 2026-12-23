@@ -29,3 +29,54 @@ python3 -m examples.minimal.routing --target 95 --details
 Apple M1、四线程 CPU、Qwen3.5-2B Q4_K_M，2,048 上下文，每次清空缓存，贪心采样。20 次查状态、20 次汇总 16 行中的已付款金额、60 次分类提交。提交包含正常 30、受理前退出 10、已写入丢回执 10、版本变化 10。按输入轮换组间顺序，每组每题测一次。计时包含工作进程启动、推理、工具调用、快照、异常重启和独立读回，排除公共模型启动预热、输入准备和开发维护。
 
 共 100 个配对输入、500 次运行，分类复用了 24 段合成文本。公开表只保留匿名序号、任务类别、故障、技术结果、预测和目标、计量与核验标志。输入来自真实分词，采样含终止符。可核算统计与差异，无法用此表复测时钟、重建模型输入或独立再查原始文件。不要外推到未知工具、真实第三方界面或手机能耗。
+
+## 其他真实模型记录
+
+[模型与格式选择](ROUTING.md) · [换模型继续处理工单](../experiments/handoff/README.md) · [两个模型的共同误判](../experiments/agreement/README.md)
+
+## 固定策略模拟
+
+在仓库根目录运行，无需网络、模型或设备。安装了 Make 时可用 `make check` 运行整套 Python 离线检查。
+
+```bash
+python3 examples/deploy_guard/benchmark.py        # 分开测输出格式与自动推进
+python3 examples/deploy_guard/benchmark.py --json # 机器可读的逐场景结果
+python3 -m examples.player                       # 三种布局、失效观测、丢回执等 8 个场景
+python3 -m examples.snapshot_budget              # 比较保留全量历史与最近 8 步
+python3 -m unittest discover -s tests -v
+```
+
+### 1. 部署任务中，哪一部分省了调用
+
+[部署示例](../examples/deploy_guard/benchmark.py) 使用固定策略。5 个场景中，4 个预期上线目标版本，1 个预期恢复旧版本。计分会单独读取模拟环境，检查实际版本、配置、端口、迁移与回滚状态。
+
+| 接口与执行方式 | 外部调用总数 | 内部自动步数 | 输出 UTF-8 字节 | 估算输出 Tokens | 结果符合预期 |
+|---|---:|---:|---:|---:|---:|
+| 原子命令与原始日志 | 29 | 0 | 5,642 | 1,485 | 5/5 |
+| 完整输出，逐步调用 | 20 | 0 | 5,479 | 1,440 | 5/5 |
+| 紧凑输出，逐步调用 | 20 | 0 | 3,002 | 790 | 5/5 |
+| 完整输出，自动推进 | 8 | 12 | 2,728 | 720 | 5/5 |
+| 紧凑输出，自动推进 | **8** | **12** | **1,674** | **440** | **5/5** |
+
+后四行共用任务逻辑、动作 ID 和决策策略。自动推进把外部调用从 20 次降到 8 次。在自动推进下切换成紧凑输出，字节从 2,728 降到 1,674。持久化的作用要通过中断恢复实验验证。
+
+原子命令与任务接口也有业务逻辑差异，例如后者默认先迁移再启动。单测另行关闭预迁移，验证退出码 0 但 HTTP 503 的路径。这里没有调用模型，只统计工具返回的文本。真实输入、图片、推理时间和成功率需要[独立评测](EDGE_AGENTS.md)。分支数乘积仅描述候选规模。
+
+需要查动作说明和额外复验时，可以运行 `python3 -m examples.deploy_guard.interactions`。五个场景都保留 16 次底层调用，将动作说明放在决策点、核验结果放在终态后，对外返回由 16 次降到 8 次，3,536 字节降到 2,607 字节。[合并响应示例](../task_aware/agent.py)
+
+### 2. 一套语义动作适配三种界面
+
+[播放器示例](../examples/player.py) 对底部播放栏、工具栏、浮窗统一暴露 `open_player` 和 `next_track`。适配器在操作前重读窗口代次和控件，操作后读取曲目。布局未知、匹配不唯一或窗口过期时不会点击。回执丢失时新建引擎读取原快照，验证曲目后结束，切歌只执行一次。点击无效时返回 `TRACK_MISMATCH`。这些结果来自模拟界面。
+
+### 3. 长任务的快照开销
+
+[快照实验](../examples/snapshot_budget.py) 固定事实和返回内容，执行 256 次只读操作。可用 `TaskEngine(..., history_limit=8)` 仅在快照里保留最近 8 步，同时保留总步数与独立事件日志。默认保留完整历史。只有当处理器不依赖更早的历史时才开启。累计字节统计不含日志和文件系统开销。
+
+### 其他离线示例
+
+- 响应预算、脱敏与流式尾读：[examples/compact_report.py](../examples/compact_report.py)
+- 批处理文件与断点下载：[examples/batch_files.py](../examples/batch_files.py)
+- 异步作业与退避调度：[examples/async_job.py](../examples/async_job.py)
+- 人工等待、授权与账号隔离：[examples/approval.py](../examples/approval.py)
+- 发布核验与部分完成矩阵：[examples/release_checks.py](../examples/release_checks.py)
+- 跨领域迁移与强基线对照：[examples/transfer_suite.py](../examples/transfer_suite.py)

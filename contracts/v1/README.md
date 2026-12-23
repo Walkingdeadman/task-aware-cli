@@ -1,5 +1,7 @@
 # Task-Aware CLI · v1
 
+The v1 profiles fix the observable inputs, outputs and evidence checks. The language samples are conformance clients, with no requirement to port the engine. Keep new adapter behavior opt-in and version incompatible contract changes separately.
+
 Run from the repository root. Each step starts a fresh trusted process with one UTF-8 JSON request on stdin and one JSON object on stdout. All steps of one case share a fresh `TASK_CASE_DIR`. No shell commands come from case data. A temporary working area does not sandbox an executable.
 
 ```sh

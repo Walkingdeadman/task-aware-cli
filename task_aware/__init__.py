@@ -1,4 +1,4 @@
-"""Minimal, zero-dependency framework for building self-improving Task-Aware CLIs."""
+"""Standard-library tools for resumable tasks, independent checks and offline review."""
 
 from .core import (
     ActionSpec,

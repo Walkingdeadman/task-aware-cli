@@ -14,15 +14,15 @@
 - [L1](examples/minimal/export_job.py) — recover after losing a write receipt.
 - [L2](examples/deploy_guard/task_cli.py) — expose a branching task as legal actions.
 
-## Optional
-
-- [Paired evidence](docs/BENCHMARKS.en.md) — rescore five strategies on 100 paired inputs.
-- [Port a CLI](contracts/v1/README.md) — run read and recovery profiles independently.
-- [Generate regression fixtures](docs/REGRESSION.en.md) — select reviewed cases from failure traces.
-- [Integrations](docs/INTEGRATIONS.en.md) — model callback, SQLite, JSON runner and optional read-only MCP.
+## Verify before changing behavior
 
 - [CLI fixtures](docs/EVALUATION.md) — test an existing JSON CLI across processes.
 - [Contracts](docs/CONTRACTS.md) — resolve ambiguous writes and stale evidence.
-- [Recorded routing replay](docs/ROUTING.en.md) — compare model and answer formats on fresh cases.
-- [Model handoffs](experiments/handoff/README.en.md) and [shared errors](experiments/agreement/README.en.md) — audit saved decisions and agreement before reusing predictions.
+- [Generate regression fixtures](docs/REGRESSION.en.md) — select reviewed cases from failure traces.
+
+## Optional reference
+
+- [Conformance samples](contracts/v1/README.md) — run read and recovery profiles independently.
+- [Integrations](docs/INTEGRATIONS.en.md) — model callback, SQLite, JSON runner and optional read-only MCP.
+- [Research](docs/BENCHMARKS.en.md) — recorded model comparisons, handoffs and scripted simulations.
 - [Methodology](METHODOLOGY.md) — decide when investment pays off.
