@@ -1,0 +1,16 @@
+[
+  {"id":"book_once","steps":[
+    {"input":{"op":"submit","params":{"slot":"morning"}},"expect":{"ed":true,"gv":false},"files":{"slot":"morning"}},
+    {"input":{"op":"verify"},"expect":{"ok":true,"gv":true},"files":{"slot":"morning"}},
+    {"input":{"op":"submit","params":{"slot":"morning"}},"expect":{"err":"TASK_ALREADY_TERMINAL","acts":[]},"files":{"slot":"morning"}}
+  ]},
+  {"id":"wrong_slot","steps":[
+    {"input":{"op":"submit","params":{"slot":"evening"}},"expect":{"err":"WRONG_SLOT","gv":false},"files":{"slot":null,"receipt":null}}
+  ]},
+  {"id":"lost_reply","steps":[
+    {"input":{"op":"submit","params":{"slot":"morning"},"drop_ack":true},"exit":7,"files":{"slot":"morning"}},
+    {"input":{"op":"resume"},"expect":{"pending":"book","acts":[],"gv":false}},
+    {"input":{"op":"submit","params":{"slot":"morning"}},"expect":{"err":"PENDING_OUTCOME_UNKNOWN","acts":[]}},
+    {"input":{"op":"verify"},"expect":{"ed":false,"gv":true,"ok":true},"files":{"slot":"morning"}}
+  ]}
+]

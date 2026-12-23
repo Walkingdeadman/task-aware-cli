@@ -19,7 +19,7 @@
 | 你的任务 | 最小做法 |
 |---|---|
 | L0 · 已有作业 ID | [合并只读检查](examples/minimal/inspect_job.py)，核对产物后结束 |
-| L1 · 提交后可能丢回执 | [写前保存意图](examples/minimal/export_job.py)，重启后先对账 |
+| L1 · 提交后可能丢回执 | 复制[单文件模板](examples/adapter_template.py)，[用一条命令验收](docs/EVALUATION.md#adapter) |
 | L2 · 有多个分支或需要回滚 | [限制下一步动作](examples/deploy_guard/task_cli.py)，在分支处交给 Agent |
 
 ```bash

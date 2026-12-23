@@ -42,6 +42,23 @@ python3 -m task_aware.evaluate examples/minimal/recovery.json -- python3 -m exam
 
 前两条共用 [read.json](../examples/minimal/read.json)，验证正常、产物不匹配、缺少标识和任务仍在排队。第三条使用 [recovery.json](../examples/minimal/recovery.json)，覆盖正常写入与重复请求、错误目标、已写入但未返回结果。最后一例中子进程在模拟下游受理后以 7 退出。后续进程恢复快照、拒绝重放、独立核对产物。验收器读取接收记录，重复提交会多出一行，导致用例失败。
 
+<a id="adapter"></a>
+## 5 分钟试接已有 CLI
+
+从仓库根目录运行[预约模板](../examples/adapter_template.py)和[验收样例](../examples/adapter_template.json)。一个空目录只处理一笔预约，接收端用本地文件模拟。
+
+```sh
+python3 -m task_aware.evaluate examples/adapter_template.json -- python3 -m examples.adapter_template
+```
+
+预期 3/3 通过，覆盖正常提交、目标不符、受理后丢回执。最后一例跨进程返回 `[7, 0, 0, 0]`。重发被拒，最终核对预约时段和回执编号，允许 `ed=false, gv=true`。
+
+1. 先改 `book` 和 `read_state`。用固定命令和参数列表调用自己的沙箱 CLI，设超时、检查退出码、传入操作 ID，从接收端独立读回结果。勿将模型输入拼成命令。
+2. `record_intent` 通过引擎在写前保存意图。绑定宿主授权的目标，保留重复提交保护。超时或回执不明时禁止重发。
+3. `reconcile` 比对原操作 ID，`verify_goal` 核对实际结果。同步修改 JSON 中的目标和独立文件断言。生产接入需自行验证权限、并发和下游去重，移除模拟退出逻辑。
+
+已有相同 JSON 接口的工具可直接替换 `--` 后的命令。只需读取时跳过这个模板。
+
 ## 接自己的工具
 
 每个用例一个独立临时目录，通过环境变量 `TASK_CASE_DIR` 提供。每一步新开进程，共享该用例目录。命令从标准输入读取一个 JSON 对象，正常时向标准输出写一个 JSON 对象。命令由调用者指定，样例中只放数据。

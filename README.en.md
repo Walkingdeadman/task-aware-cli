@@ -19,7 +19,7 @@ Save state for recovery only. Reconcile uncertain writes.
 | Task | Smallest starting point |
 |---|---|
 | L0 · Already have a job ID | [Combine read-only checks](examples/minimal/inspect_job.py) and verify the artifact |
-| L1 · A write can lose its reply | [Persist intent](examples/minimal/export_job.py) and reconcile on restart |
+| L1 · A write can lose its reply | Copy the [single-file adapter](examples/adapter_template.py) and [run its checks](docs/INTEGRATIONS.en.md#adapter) |
 | L2 · Multiple branches or rollback | [Expose only legal actions](examples/deploy_guard/task_cli.py) at each decision |
 
 ```bash

@@ -12,6 +12,19 @@ Pick the smallest tool that meets the task. For one read, start with [a single c
 | Coordinate local processes | Use [SQLiteStore](../task_aware/sqlite_store.py) for conditional snapshot updates to a shared local database. |
 | Serve different clients | Bind a [Runner](../task_aware/runner.py) and optionally expose two [MCP queries](../task_aware/mcp.py). |
 
+<a id="adapter"></a>
+## Try a single write in five minutes
+
+Run the [booking adapter](../examples/adapter_template.py) against its [three offline cases](../examples/adapter_template.json). Each case owns a fresh directory.
+
+```sh
+python3 -m task_aware.evaluate examples/adapter_template.json -- python3 -m examples.adapter_template
+```
+
+Expect 3/3 for normal submission, wrong scope and a lost reply. The last case exits with `[7, 0, 0, 0]`. A retry is refused and independent readback verifies the booking.
+
+Replace `book` and `read_state` with bounded calls to your sandbox CLI. Use fixed argument lists, check exit status and pass the operation ID. Keep `record_intent` on the engine's write path. Bind an authorized target. Use `reconcile` to match the receipt and `verify_goal` to inspect the actual slot. Adapt the file assertions to your receiver. Never replay an unknown write. Remove the simulated exit and check permissions, concurrency and receiver deduplication before live use.
+
 ## One export across fresh processes
 
 ```sh
