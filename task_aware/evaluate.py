@@ -47,7 +47,7 @@ def validate(cases):
                     raise ValueError("use simple evidence filenames with text or null")
 
 
-def check_step(command, step, root, timeout, profile=None):
+def check_step(command, step, root, timeout, profile=None, context=None):
     try:
         p = subprocess.run(command, input=json.dumps(step["input"]).encode(),
                            env={**os.environ, "TASK_CASE_DIR": str(root)}, capture_output=True,
@@ -68,6 +68,9 @@ def check_step(command, step, root, timeout, profile=None):
             return {**result, "error": "INVALID_VIEW"}
         if profile and not conformance.valid_view(view, profile):
             return {**result, "error": "INVALID_CONTRACT"}
+        if profile == "recovery" and context is not None and "pending" in view:
+            if context.setdefault("pin", view["pin"]) != view["pin"]:
+                return {**result, "error": "CHANGED_INTENT"}
         # A JSON number such as 1 must not pass as a boolean true.
         for key, expected in step["expect"].items():
             if key not in view or json.dumps(view[key], sort_keys=True) != json.dumps(expected, sort_keys=True):
@@ -91,10 +94,10 @@ def evaluate(cases, command, timeout=5, *, profile=None):
         raise ValueError("provide a command and a positive finite timeout")
     rows = {}
     for case in cases:
-        steps = []
+        steps, context = [], {}
         with tempfile.TemporaryDirectory() as root:
             for step in case["steps"]:
-                result = check_step(command, step, Path(root), timeout, profile)
+                result = check_step(command, step, Path(root), timeout, profile, context)
                 steps.append(result)
                 if "error" in result:
                     break

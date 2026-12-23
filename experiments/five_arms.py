@@ -20,6 +20,13 @@ def load(path):
                 row[field] = int(row[field])
                 if row[field] < 0:
                     raise ValueError(f"negative count at {key}")
+            if row["technical"] not in (0, 1) or row["stale"] not in (0, 1):
+                raise ValueError(f"invalid flag at {key}")
+            if not row["target"] or row["kind"] not in ("status", "batch", "write"):
+                raise ValueError(f"invalid case at {key}")
+            faults = ("normal", "before", "after", "revision") if row["kind"] == "write" else ("none",)
+            if row["fault"] not in faults:
+                raise ValueError(f"invalid fault at {key}")
             row["ms"] = float(row["elapsed_ms"])
             if not 0 < row["ms"] < float("inf"):
                 raise ValueError(f"invalid time at {key}")
@@ -50,6 +57,7 @@ def summarize(cases):
             changed_vs_A=sorted(k for k, g in cases.items() if g["A"]["ok"] != g[arm]["ok"]),
         )
     pairs = list(cases.values())
+
     def compare(group):
         return {"n": len(group),
                 "calls_saved": sum(g["D"]["calls"] - g["E"]["calls"] for g in group),

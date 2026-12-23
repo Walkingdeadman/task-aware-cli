@@ -17,6 +17,18 @@ def cases(profile):
             for step in case["steps"]:
                 expected = step["expect"]
                 expected["reason"] = "verified" if expected["gv"] else "missing_or_wrong_artifact"
+    else:
+        for case in result:
+            for step in case["steps"]:
+                expected = step.get("expect", {})
+                if expected.get("err") == "WRONG_TARGET":
+                    expected.update(ed=False, fail=True, acts=[])
+                elif expected.get("err") == "PENDING_OUTCOME_UNKNOWN":
+                    expected.update(pending="send", acts=[])
+                elif expected.get("err") == "TASK_ALREADY_TERMINAL":
+                    expected.update(gv=True, acts=[])
+                elif expected.get("ed") is True:
+                    expected.update(acts=[])
     return result
 
 

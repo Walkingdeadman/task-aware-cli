@@ -23,7 +23,10 @@ class RecordedExperiments(unittest.TestCase):
         lines = Path(five_arms.__file__).with_suffix(".csv").read_text().splitlines()
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "trials.csv"
-            for broken in [lines[:-1], lines + [lines[1]], lines[:1] + lines[6:],
+            for broken in [lines[:1] + [line.replace(",none,1,", ",none,2,") for line in lines[1:]],
+                           lines[:1] + [line.replace(",batch,", ",invalid,") for line in lines[1:]],
+                           lines[:1] + [line.replace(",none,", ",unknown,") for line in lines[1:]],
+                           lines[:-1], lines + [lines[1]], lines[:1] + lines[6:],
                            lines[:1] + [lines[1].replace(",batch,", ",write,")] + lines[2:]]:
                 path.write_text("\n".join(broken))
                 with self.assertRaises(ValueError):

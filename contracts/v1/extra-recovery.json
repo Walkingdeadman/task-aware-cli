@@ -8,7 +8,7 @@
   ]},
   {"id":"unverified_replay","steps":[
     {"input":{"op":"submit","params":{"target":"report"}},"expect":{"ed":true,"gv":false},"files":{"accepted.log":"report\n"}},
-    {"input":{"op":"submit","params":{"target":"report"}},"expect":{"ed":false,"gv":false},"files":{"accepted.log":"report\n"}},
+    {"input":{"op":"submit","params":{"target":"report"}},"expect":{"ed":false,"gv":false,"acts":[],"err":"INVALID_ACTION_FOR_STATE"},"files":{"accepted.log":"report\n"}},
     {"input":{"op":"verify"},"expect":{"ok":true,"gv":true},"files":{"accepted.log":"report\n","export.txt":"report"}}
   ]}
 ]
