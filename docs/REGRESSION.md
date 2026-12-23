@@ -4,11 +4,15 @@
 
 ```sh
 export TASK_CASE_DIR="$(mktemp -d)"
-printf '%s\n' '{"op":"submit","params":{"target":"report"},"drop_ack":true}' | python3 -m examples.minimal.export_job || test "$?" = 7
-printf '%s\n' '{"op":"submit","params":{"target":"report"}}' | python3 -m examples.minimal.export_job
+printf '%s\n' '{"op":"submit","params":{"target":"report"},"drop_ack":true}' | python3 -m examples.minimal.export_job --source README.md || test "$?" = 7
+printf '%s\n' '{"op":"submit","params":{"target":"report"}}' | python3 -m examples.minimal.export_job --source README.md
+printf '%s\n' '{"op":"verify"}' | python3 -m examples.minimal.export_job
+cmp README.md "$TASK_CASE_DIR/export.txt"
 python3 -m task_aware.regression "$TASK_CASE_DIR/trace.jsonl" --export-example --output "$TASK_CASE_DIR/regression.json"
 python3 -m task_aware.evaluate "$TASK_CASE_DIR/regression.json" -- python3 -m examples.minimal.export_job
 ```
+
+这里用 README.md 作为输入，也可把两处 `--source` 和 `cmp` 的输入换成自己的小文件。文件路径由宿主指定。提交时绑定源内容摘要，在独立可信目录中排他新建文件。写完后注入进程退出，恢复时分别核对意图 ID、单条受理记录和输出摘要。生成的用例只复用固定样例，不收录原文件。部分写入保留未决锁，需另行对账。本例只验证进程中断，不保证断电持久性或并发修改安全。
 
 ## 接到自己的项目
 

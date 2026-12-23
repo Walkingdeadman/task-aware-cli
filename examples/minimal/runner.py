@@ -10,7 +10,7 @@ from .export_job import build_engine
 def bind(root):
     store = SQLiteStore(root / "tasks.sqlite3")
     if not store.exists("export") and (any(root.glob("t-*.json")) or
-                                       any((root / p).exists() for p in ("accepted.log", "export.txt"))):
+                                       any((root / p).exists() for p in ("accepted.log", "export.txt", "delivery.id"))):
         raise ValueError("use a fresh dedicated directory or reconcile existing evidence")
     return Runner(build_engine(root, store), task_id="export", goal="report", actions=("send",))
 

@@ -4,11 +4,15 @@ Select reviewed offline cases by operation and error code. A trace supplies sign
 
 ```sh
 export TASK_CASE_DIR="$(mktemp -d)"
-printf '%s\n' '{"op":"submit","params":{"target":"report"},"drop_ack":true}' | python3 -m examples.minimal.export_job || test "$?" = 7
-printf '%s\n' '{"op":"submit","params":{"target":"report"}}' | python3 -m examples.minimal.export_job
+printf '%s\n' '{"op":"submit","params":{"target":"report"},"drop_ack":true}' | python3 -m examples.minimal.export_job --source README.md || test "$?" = 7
+printf '%s\n' '{"op":"submit","params":{"target":"report"}}' | python3 -m examples.minimal.export_job --source README.md
+printf '%s\n' '{"op":"verify"}' | python3 -m examples.minimal.export_job
+cmp README.md "$TASK_CASE_DIR/export.txt"
 python3 -m task_aware.regression "$TASK_CASE_DIR/trace.jsonl" --export-example --output "$TASK_CASE_DIR/regression.json"
 python3 -m task_aware.evaluate "$TASK_CASE_DIR/regression.json" -- python3 -m examples.minimal.export_job
 ```
+
+The Python receiver copies a small file selected by the host. It binds the source digest at submission and creates files exclusively in a fresh trusted directory. The injected exit happens after the write. Recovery checks the intent ID, one acceptance line and output bytes against the stored digest. The generated case reuses a fixed sample without copying your input. A partial write requires reconciliation. This test covers process exit, with no guarantee against power loss or concurrent modification.
 
 Replace `--export-example` with `--recipes approved.json` for your project. Keep each signal and case ID unique. A negative verification with no error code maps to `VERIFY_FAILED`. For instance, a reviewed recipe for a read command could be
 
