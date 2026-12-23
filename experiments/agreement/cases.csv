@@ -1,0 +1,37 @@
+id,text,target,primary
+p01,Reverse the duplicate charge on the corporate card.,F,ITF
+p02,Install the latest version of our accounting software.,I,IFT
+p03,银行转账凭证上的金额不对，请核账。,F,FTI
+p04,Please reimburse my taxi receipt from the conference.,F,FTI
+p05,Cancel the unused ferry booking. No refund is needed.,T,TFI
+p06,Book a room close to the trade fair for two nights.,T,IFT
+p07,行程已获批，请为三位技术同事订两晚住宿。,T,FIT
+p08,请帮我预订下周去广州的早班飞机。,T,IFT
+p09,The payment form fails to render on my screen. Fix the display bug.,I,TIF
+p10,I have a receipt already. Change my return flight to Sunday.,T,FTI
+p11,Find out why my email attachment viewer keeps freezing.,I,FTI
+p12,航班取消了，帮我换一条中转路线。,T,TIF
+p13,Check whether the printer rental payment cleared.,F,TFI
+p14,I need a tax invoice for our new laptops.,F,TIF
+p15,酒店已经退房，请帮我追查押金退款。,F,TIF
+p16,酒店预付款已到账，请把入住日期提前两天。,T,ITF
+p17,给新同事装一下报销客户端。,I,TIF
+p18,Reset the password for my booking dashboard.,I,TFI
+p19,Arrange a rental car for our finance team visit.,T,ITF
+p20,请处理多扣的年度会员费。,F,ITF
+p21,订火车票时网页一直报证书错误，请修复浏览器。,I,TFI
+p22,We already cancelled the room. Please trace the missing refund.,F,IFT
+p23,Please shift my airport pickup to the following morning.,T,TIF
+p24,Please repair the file sync client on the payroll laptop.,I,FIT
+p25,Correct the billing address on my software invoice.,F,FIT
+p26,帮我把车票改成靠窗的座位。,T,FTI
+p27,付款记录表的下载按钮消失了，请查一下页面故障。,I,FTI
+p28,登录采购平台收不到验证码，帮我恢复登录。,I,IFT
+p29,The hotel site crashes when I sign in. Please troubleshoot the browser.,I,ITF
+p30,把软件订阅的发票抬头更正为公司全称。,F,IFT
+p31,我要恢复误删的发票扫描件文件夹。,I,FIT
+p32,请核销上周的办公用品采购凭证。,F,FIT
+p33,帮我取消尚未付款的租车预订。,T,TFI
+p34,机票改签完成了，请把手续费补进本月报销款。,F,TFI
+p35,差旅系统搜索框无法输入中文，需要排查。,I,ITF
+p36,Reserve a train seat for the new IT technician.,T,FIT

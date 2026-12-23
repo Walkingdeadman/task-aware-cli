@@ -21,7 +21,7 @@ Use `make quick` for both experiments or `python3 -m examples.minimal.routing` f
 
 [Five local model strategies and sanitized records](docs/BENCHMARKS.en.md) · Run `python3 -m experiments.five_arms` to audit 500 paired trial records.
 
-[Resuming tickets across models](experiments/handoff/README.en.md) · Audit calls saved and mistakes carried forward on 18 requests.
+[Resuming tickets across models](experiments/handoff/README.en.md) · [Can two models agree and still be wrong?](experiments/agreement/README.en.md)
 
 ## Choose the smallest implementation
 

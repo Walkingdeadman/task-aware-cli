@@ -21,7 +21,7 @@ python3 -m examples.minimal.compare
 
 [五组本地模型实验与脱敏记录](docs/BENCHMARKS.md) · `python3 -m experiments.five_arms` 从 500 次运行复算程序复用与中断恢复的收益。
 
-[换模型继续处理工单](experiments/handoff/README.md) · 复算 18 条工单，检查保存判断省下的调用和沿用的错误。
+[换模型继续处理工单](experiments/handoff/README.md) · [两个模型意见一致时还会错吗？](experiments/agreement/README.md)
 
 ## 选最小实现
 
