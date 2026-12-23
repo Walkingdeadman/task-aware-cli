@@ -101,8 +101,19 @@ class StoreCrashTests(unittest.TestCase):
             else:
                 self.assertEqual(json.loads(orphan.read_bytes())["task_id"], "export")
 
+        # A different request must not replace even a pre-crash ready snapshot.
+        conflict = fresh().create("report", scenario={"sha256": "different"}, task_id="export")
+        self.assertEqual(conflict["err"], "TASK_ID_CONFLICT")
+        self.assertEqual(conflict["acts"], [])
         resumed = fresh().resume("export")
         self.assertFalse(resumed["ok"] or resumed["gv"])
+        if "pending" in resumed:
+            for key, confirmed, note in (("other", True, "stale proof"),
+                                         (pin, False, "no reply"), (pin, True, " ")):
+                blocked = fresh().reconcile_pending("export", key, not_accepted=confirmed, evidence=note)
+                self.assertIn(blocked["err"], ("INSUFFICIENT_EVIDENCE", "PENDING_INTENT_MISMATCH"))
+                self.assertEqual(fresh().resume("export")["pin"], pin)
+                self.assertEqual(submit()["err"], "PENDING_OUTCOME_UNKNOWN")
         if phase == "intent":
             for name in ("accepted.log", "export.txt", "delivery.id"):
                 self.assertFalse((root / name).exists())
