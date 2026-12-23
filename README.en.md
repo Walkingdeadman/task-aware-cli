@@ -2,11 +2,31 @@
 
 **Let code run deterministic steps and ask the agent only for decisions.** Turn a repeated task into a resumable command-line tool with explicit checks for completion. The tool keeps durable state and presents only relevant facts and legal actions. Python standard library, MIT license.
 
-[中文](README.md) · [Deployment example](examples/deploy_guard/task_cli.py) · [Player example](examples/player.py) · [Tests](tests/)
+[中文](README.md) · [Agent workflow](skills/task-aware-cli/SKILL.md) · [Reading map](llms.txt) · [Tests](tests/)
 
-## When to use it
+## Run a small experiment
 
-Start with a single query or a batched summary for one-off, read-only work. Introduce state when a build, download, batch job, deployment or UI interaction needs checkpoints, write recovery, or fresh evidence across calls. For open-ended work, isolate the parts with repeatable steps and testable outcomes.
+From the repository root, use the Python standard library. No installation, network or model weights are required.
+
+```bash
+python3 -m examples.minimal.compare
+```
+
+- **Check an existing job.** All six read decisions match the fixtures. Simulated calls drop from 8 to 6. Responses with reasons grow from 248 to 276 UTF-8 bytes. Projecting only the verdict takes 71 bytes. Keep reasons when they affect the next decision.
+- **Submit a job.** Three recovery cases pass. In the lost receipt case, `[7, 0, 0, 0]` means the process exited after acceptance, a new process resumed, a repeat was refused, then the artifact was verified. The receiver logged one submission.
+
+[Compare the code](examples/minimal/compare.py) · [Replay recorded model and format choices](docs/ROUTING.en.md)
+
+Use `make quick` for both experiments or `python3 -m examples.minimal.routing` for the replay alone. It selects a policy on 144 recorded cases and scores 72 fresh cases without new inference.
+
+## Choose the smallest implementation
+
+| Need | Start here |
+|---|---|
+| L0 · Check an existing result | [Aggregate reads](examples/minimal/inspect_job.py) and verify the artifact. Stop here if sufficient. |
+| L1 · Recover a write after a lost receipt | [Submit once](examples/minimal/export_job.py), record intent first and reconcile before retrying. |
+| L2 · Multiple checkpoints or decisions | [Deployment and rollback](examples/deploy_guard/task_cli.py) with current facts and legal actions. |
+| One-off exploration | Keep the agent in charge and isolate only repeatable steps with testable outcomes. |
 
 A hybrid layering keeps costs low without losing reliability—**keep low-level tools stateless and aggregate; make upper-layer tasks stateful only on demand**:
 
@@ -18,13 +38,16 @@ The engine assumes a single executor. Adapters supply authorization checks, time
 
 ## Copy this into a coding agent
 
+Replace the task placeholder or point the agent to [SKILL.md](skills/task-aware-cli/SKILL.md).
+For contributions here, see [AGENTS.md](AGENTS.md). A [Chinese prompt](prompts/iterate-task-cli.md) is also available.
+
 ```text
 Apply https://github.com/armyja/task-aware-cli to <task or CLI path>.
 1. Define the expected outcome, safe stops, write risks and recovery needs. Compare the
    current workflow with a batched summary on offline fixtures before introducing state.
-2. If warranted, use examples/deploy_guard/task_cli.py or examples/player.py as a starting
-   point. Preserve ed and gv, record intent before writes, separate previews, enforce
-   timeouts and check the target independently. Never replay a write with an unknown outcome.
+2. Start with examples/minimal/inspect_job.py or examples/minimal/export_job.py. Add
+   branching only if needed. Preserve ed and gv. Record intent before writes. Isolate previews,
+   set timeouts and check the target independently. Never replay a write with an unknown outcome.
 3. Cover normal completion, false success, a legitimate stop and interrupted recovery.
    Compare matched fixtures, false positives, repeated writes, bytes and calls. Report
    measured model costs separately from estimates. Supply a minimal runnable implementation.
@@ -47,7 +70,9 @@ Each case has a unique ID and a list of steps. Each step sends its input object 
 
 Use `verification_accuracy` for correct outcomes including safe stops. Report false positives and unintended writes alongside it. `verify_rate` counts verified positives over all cases. `success_rate` counts reported successes.
 
-## Run offline
+[Evaluation guide in Chinese](docs/EVALUATION.md) · [Contracts in Chinese](docs/CONTRACTS.md)
+
+## More offline experiments
 
 From the repository root, no model, phone or service is required. With Make installed, run `make check` for the full Python suite and offline examples.
 

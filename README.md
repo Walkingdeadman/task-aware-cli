@@ -2,16 +2,31 @@
 
 **让程序执行可确定的步骤，让 Agent 只处理需要判断的分支。** 把重复任务封装成可恢复、可验证的命令行工具。程序保留任务状态和证据，Agent 每次只看当前事实与合法动作。纯 Python 标准库，MIT 许可。
 
-[English](README.en.md) · [给 Agent 的短提示](prompts/iterate-task-cli.md) · [设计方法](METHODOLOGY.md) · [端侧与 GUI](docs/EDGE_AGENTS.md)
+[English](README.en.md) · [给 Agent 的短提示](prompts/iterate-task-cli.md) · [Agent 工作流](skills/task-aware-cli/SKILL.md) · [按需查阅](llms.txt) · [设计方法](METHODOLOGY.md) · [端侧与 GUI](docs/EDGE_AGENTS.md)
 
-## 什么时候值得用
+## 先跑一个小实验
 
-| 任务 | 优先做法 |
+从仓库根目录运行。只用 Python 标准库，无需安装项目、下载模型或连接外部服务。
+
+```bash
+python3 -m examples.minimal.compare
+```
+
+- **已有作业 ID**。6 次只读判定全部符合预期，模拟调用从 8 次降到 6 次。附带原因的返回从 248 增至 276 字节，仅返回判定为 71 字节。按下一步需要保留字段。
+- **需要自己提交**。3 个恢复用例全部通过。丢回执时，`[7, 0, 0, 0]` 表示受理后子进程退出、恢复、拒绝重发、独立核验。接收记录只有一行。
+
+[复核过程与计量口径](docs/EVALUATION.md) · [用已有模型记录复算选择策略](docs/ROUTING.md)
+
+如需同时复算模型选择实验，运行 `make quick`。也可单独运行 `python3 -m examples.minimal.routing`。回放使用 144 条记录选方案，另用 72 条计分，不发起新的模型请求。
+
+## 选最小实现
+
+| 任务 | 从这里开始 |
 |---|---|
-| 查一个结果，或固定的一次性只读核验 | 直接查询或把探测合成一次汇总，先量输出与正确率 |
-| 构建、下载、批处理需要重启后续跑 | 记录已完成的步骤、游标和校验依据，恢复后核对外部状态 |
-| 提交、发布、GUI 操作可能丢回执 | 写前记录意图，结果未知时停止重放，用独立证据确认结果 |
-| 一次性创意任务、无法定义验收的开放探索 | 保留 Agent 判断，只封装可重复、可验证的局部步骤 |
+| L0 · 已有结果，只需检查一次 | [合并只读探测](examples/minimal/inspect_job.py)，核对产物身份。满足目标就停在这里 |
+| L1 · 写入后可能丢回执 | [可恢复提交](examples/minimal/export_job.py)，写前记录意图，结果未知先对账 |
+| L2 · 多阶段、分支或断点 | [部署与回滚](examples/deploy_guard/task_cli.py)，只向 Agent 提供当前事实和合法动作 |
+| 一次性开放探索 | 保留 Agent 判断，只封装可重复、可验证的局部步骤 |
 
 框架提供状态管理和动作边界。怎样判断版本正确、按钮仍有效、用户是否授权，需要接入方实现。默认单执行者，多个执行者共享资源时还要实现认领、版本检查和互斥。
 
@@ -23,7 +38,7 @@ AI Agent → Task-Aware CLI（流程、恢复、决策） → 无状态聚合 CL
 
 ## 给 AI Agent 的快速入口
 
-复制这段话给你的 Coding Agent，替换尖括号内容。
+复制这段话给你的 Coding Agent，替换尖括号内容。也可以直接让它读本仓库的 [SKILL.md](skills/task-aware-cli/SKILL.md)。修改本仓库时先读 [AGENTS.md](AGENTS.md)。
 
 ```text
 请按 https://github.com/armyja/task-aware-cli/blob/main/prompts/iterate-task-cli.md
@@ -34,7 +49,7 @@ AI Agent → Task-Aware CLI（流程、恢复、决策） → 无状态聚合 CL
 
 提交反馈前请检查样例已去除凭证、私有路径和业务数据。[报告问题](https://github.com/armyja/task-aware-cli/issues)
 
-## 先验收一个小任务
+## 用相同样例验收现有 CLI
 
 同一个导出任务，有作业 ID 时用[一次汇总](examples/minimal/inspect_job.py)检查产物。需要自己提交时再用[可恢复的实现](examples/minimal/export_job.py)。下面的第二条命令在提交后让子进程强制退出，随后检查重启、拒绝重发和独立复验。
 
@@ -47,7 +62,7 @@ python3 -m task_aware.evaluate examples/minimal/recovery.json -- python3 -m exam
 
 对外报告请区分流程自报成功率 `success_rate`、已验证正例占比 `verify_rate` 和包含正确拦截的判定准确率 `verification_accuracy`。同时列出误放行和重复写入。
 
-## 三个离线实验
+## 更多离线实验
 
 在仓库根目录运行，无需网络、模型或设备。安装了 Make 时可用 `make check` 运行整套 Python 离线检查。
 

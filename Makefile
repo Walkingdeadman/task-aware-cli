@@ -12,8 +12,12 @@ player:
 snapshots:
 	python3 -m examples.snapshot_budget
 
-.PHONY: check
-check: test bench player snapshots
+.PHONY: quick check
+quick:
+	python3 -m examples.minimal.compare
+	python3 -m examples.minimal.routing
+
+check: test quick bench player snapshots
 	python3 -m examples.compact_report
 	python3 -m examples.transfer_suite
 	python3 -m examples.deploy_guard.interactions

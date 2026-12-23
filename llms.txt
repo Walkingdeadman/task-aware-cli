@@ -1,0 +1,22 @@
+# Task-Aware CLI
+
+> Let code execute repeatable steps. Add state when a task needs recovery. Check the outcome independently.
+
+## Start here
+
+- [Agent workflow](skills/task-aware-cli/SKILL.md) — apply the method to an existing tool.
+- [中文任务提示](prompts/iterate-task-cli.md) — 给 Coding Agent 的最短任务说明。
+- [Offline comparison](examples/minimal/compare.py) — run python3 -m examples.minimal.compare from the checkout.
+
+## Choose one example
+
+- [L0](examples/minimal/inspect_job.py) — verify a result in one read-only command.
+- [L1](examples/minimal/export_job.py) — recover after losing a write receipt.
+- [L2](examples/deploy_guard/task_cli.py) — expose a branching task as legal actions.
+
+## Optional
+
+- [CLI fixtures](docs/EVALUATION.md) — test an existing JSON CLI across processes.
+- [Contracts](docs/CONTRACTS.md) — resolve ambiguous writes and stale evidence.
+- [Recorded routing replay](docs/ROUTING.en.md) — compare model and answer formats on fresh cases.
+- [Methodology](METHODOLOGY.md) — decide when investment pays off.

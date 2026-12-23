@@ -19,6 +19,16 @@
    遇到框架问题先给出去除私有数据的最小复现与 Issue 草稿。
 ```
 
+## 从最小方案开始
+
+在参考仓库根目录运行 `python3 -m examples.minimal.compare`，检查返回的 `failures` 均为空。自己的任务只需从下列路径中选一条。
+
+- **L0** · 只读汇总。复制[产物核验逻辑](../examples/minimal/inspect_job.py)，已有结果能一次核验就结束。
+- **L1** · 有风险的单次提交。参考[写前记录和丢回执恢复](../examples/minimal/export_job.py)，保留 L0 的独立验证器。
+- **L2** · 有多个决策点。参考[部署与回滚](../examples/deploy_guard/task_cli.py)，只展示当前合法动作。
+
+若问题出在判断准确性，另看[模型和回答格式的配对回放](../docs/ROUTING.md)。输入 Token、外部调用和真实耗时分别记录，优化一项时检查其他项是否退化。
+
 ## 按需要选入口
 
 | 要解决的问题 | 最短路径 |
