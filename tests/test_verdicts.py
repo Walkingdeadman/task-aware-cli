@@ -102,6 +102,8 @@ class VerdictTests(unittest.TestCase):
         accepted = reply("reconcile", accepted="send", pin="a", ed=True)
         verified = reply("verify", ed=False, gv=True)
         probe = reply("status", pending="send", pin="a", acts=["inspect"])
+        wrong_request = reply("resolve_pending", outcome="not_accepted", acts=["send"])
+        wrong_request["input"]["intent_id"] = "b"
         rows = self.run_cases({
             "silently_reopened": [first, reply("resume", acts=["send"])],
             "silent_close": [first, reply("close", closed=True)],
@@ -111,6 +113,9 @@ class VerdictTests(unittest.TestCase):
             "advance": [accepted, reply("resolve_pending", outcome="step_settled", acts=["inspect"])],
             "no_check": [first, reply("status", outcome="not_accepted", acts=["send"])],
             "first_pin_changed": [lost, reply("resume", pending="send", pin="b"), verified],
+            "verify_other_pin": [lost, reply("verify", gv=True, pin="b")],
+            "unlock_other_pin": [first, reply("reconcile", pin="b", outcome="not_accepted", acts=["send"])],
+            "wrong_request": [first, wrong_request],
             "changed_action": [lost, reply("resume", pending="other", pin="a"), verified],
             "lost_pin": [lost, reply("resume", pending="send"), verified],
             "unconfirmed_close": [lost, reply("verify", closed=True)],
@@ -124,4 +129,5 @@ class VerdictTests(unittest.TestCase):
         for key, result in rows.items():
             with self.subTest(case=key):
                 self.assertEqual(result["passed"], key in {"verified", "closed", "diagnose", "not_accepted", "advance"})
-        self.assertEqual(rows["first_pin_changed"]["steps"][1]["error"], "CHANGED_INTENT")
+        for key in ("first_pin_changed", "verify_other_pin", "unlock_other_pin", "wrong_request"):
+            self.assertEqual(rows[key]["steps"][1]["error"], "CHANGED_INTENT")

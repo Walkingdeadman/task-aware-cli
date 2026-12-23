@@ -16,6 +16,9 @@ else:  # Direct script invocation.
     import conformance
 
 
+VERDICT_FLAGS = ("ok", "ed", "gv", "closed", "fail", "dry", "verify_required", "can_close")
+
+
 def validate(cases):
     """Validate the whole suite before running any command."""
     if not isinstance(cases, list) or not cases:
@@ -38,7 +41,7 @@ def validate(cases):
                 raise ValueError("each step needs an input object and an integer exit code")
             if not isinstance(expect, dict) or not isinstance(files, dict) or not (expect or files):
                 raise ValueError("each step needs at least one assertion")
-            for field in ("ed", "gv", "ok"):
+            for field in VERDICT_FLAGS:
                 if field in expect and type(expect[field]) is not bool:
                     raise ValueError("expected verdicts must be booleans")
             for key, value in files.items():
@@ -49,8 +52,7 @@ def validate(cases):
 
 def _consistent(view, closed=False):
     """Common compact fields, without imposing the export profile on custom CLIs."""
-    flags = ("ok", "ed", "gv", "closed", "fail", "dry", "verify_required")
-    if any(type(view[k]) is not bool for k in flags if k in view):
+    if any(type(view[k]) is not bool for k in VERDICT_FLAGS if k in view):
         return False
     if "ok" in view and view["ok"] != view.get("gv", False):
         return False
@@ -105,13 +107,19 @@ def _check_transition(context, step, view):
 
     pending, accepted = view.get("pending"), view.get("accepted")
     lock = pending or accepted
+    # The final check may drop the lock, but cannot refer to a different write.
+    if "pin" in context:
+        pin = context["pin"]
+        if (view.get("pin", pin) != pin or request.get("intent_id", pin) != pin
+                or request.get("pin", pin) != pin):
+            return "CHANGED_INTENT"
     if lock:
         context["locked"] = True
         if isinstance(lock, str) and context.setdefault("action", lock) != lock:
             return "CHANGED_INTENT"
-        if "pin" in view and context.setdefault("pin", view["pin"]) != view["pin"]:
-            return "CHANGED_INTENT"
-        if isinstance(lock, str) and "pin" in context and "pin" not in view:
+        if "pin" in view:
+            context["pin"] = view["pin"]
+        elif isinstance(lock, str) and "pin" in context:
             return "CHANGED_INTENT"
         if pending and context.get("accepted"):
             return "RECONCILIATION_REQUIRED"

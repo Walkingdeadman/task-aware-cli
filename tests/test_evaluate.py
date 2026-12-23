@@ -26,7 +26,8 @@ class EvaluationTests(unittest.TestCase):
 
     def test_malformed_suite_rejected_before_launch(self):
         for bad in ([], self.cases*2, [{"id": "bad", "steps": [{"input": {}}]}],
-                    [{"id": "p", "steps": [{"input": {}, "files": {"../file": None}}]}]):
+                    [{"id": "p", "steps": [{"input": {}, "files": {"../file": None}}]}],
+                    [{"id": "bad_flag", "steps": [{"input": {}, "expect": {"closed": 1}}]}]):
             with self.assertRaises(ValueError):
                 evaluate(bad, ["never_called"])
         for timeout in (float("inf"), -1, 0):
