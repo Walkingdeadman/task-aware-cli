@@ -364,6 +364,27 @@ class StoreFaultTests(unittest.TestCase):
         self.assertTrue(done["gv"])
         self.assertEqual(len(calls), 2)
 
+    def test_rejects_non_finite_json_floats(self):
+        from task_aware.core import TaskState
+
+        # Also ensure a torn trace file without a trailing newline is not modified on rejection.
+        self.store.trace_path.write_bytes(b'{"ok":true}')
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(value=bad):
+                with self.assertRaises(ValueError):
+                    self.store.save(TaskState("nan-task", "g", "init", facts={"score": bad}))
+                self.assertFalse(self.store.exists("nan-task"))
+                self.assertEqual(list(self.store.root.glob(".tmp-*")), [])
+
+                with self.assertRaises(ValueError):
+                    self.store.log_trace({"op": "probe", "score": bad})
+                self.assertEqual(self.store.trace_path.read_bytes(), b'{"ok":true}')
+
+        e = TaskEngine(self.store, "init", lambda t: [], self._no_verify)
+        with self.assertRaises(ValueError):
+            e.create("g", task_id="nan-create", scenario={"x": float("nan")})
+        self.assertFalse(self.store.exists("nan-create"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -47,7 +47,7 @@ def utc_ts() -> float:
 
 def compact_json(obj: Any) -> str:
     """Serialize compact JSON with no wasted whitespace (saves tokens)."""
-    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
 def utf8_bytes(obj: Any) -> int:
@@ -380,7 +380,7 @@ class TaskStore:
         fd, tmp = tempfile.mkstemp(prefix=".tmp-", suffix=".json", dir=str(self.root))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(json.dumps(task.to_dict(), ensure_ascii=False, indent=2))
+                f.write(json.dumps(task.to_dict(), ensure_ascii=False, indent=2, allow_nan=False))
                 f.flush()
                 os.fsync(f.fileno())
             # Retry only the atomic swap of the same flushed bytes, never the action.
@@ -416,13 +416,14 @@ class TaskStore:
 
     def log_trace(self, event: Dict[str, Any]) -> None:
         event = {"ts": utc_ts(), **event}
+        encoded = (compact_json(event) + "\n").encode("utf-8")
         with self.trace_path.open("ab+") as f:
             # Delimit a torn final record before appending the next good one.
             if f.tell():
                 f.seek(-1, os.SEEK_END)
                 if f.read(1) != b"\n":
                     f.write(b"\n")
-            f.write((compact_json(event) + "\n").encode("utf-8"))
+            f.write(encoded)
 
     def read_trace(self) -> List[Dict[str, Any]]:
         self.last_skipped_trace_lines = 0
@@ -749,7 +750,7 @@ class TaskEngine:
             tid = task_id
         else:
             raise ValueError("task_id must be a non-empty string")
-        original = json.dumps([goal, scenario or {}], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        original = json.dumps([goal, scenario or {}], ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
         request_hash = hashlib.sha256(original.encode("utf-8")).hexdigest()
         # never overwrite or re-open an existing task on duplicate create().
         if task_id is not None and self._exists(tid):

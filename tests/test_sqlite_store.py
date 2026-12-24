@@ -145,3 +145,16 @@ class SQLiteTests(unittest.TestCase):
         result = evaluate(cases("recovery"), [sys.executable, "-m", "examples.minimal.export_job", "--sqlite"],
                           profile="recovery")
         self.assertEqual(result["passed"], 5, result)
+
+    def test_sqlite_rejects_non_finite_json_floats(self):
+        from task_aware.core import TaskState
+
+        trace_before = self.store.read_trace()
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(value=bad):
+                with self.assertRaises(ValueError):
+                    self.store.save(TaskState("nan-task", "g", "init", facts={"score": bad}))
+                self.assertFalse(self.store.exists("nan-task"))
+                with self.assertRaises(ValueError):
+                    self.store.log_trace({"op": "probe", "score": bad})
+                self.assertEqual(self.store.read_trace(), trace_before)
